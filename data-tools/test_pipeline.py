@@ -53,6 +53,25 @@ class PipelineTests(unittest.TestCase):
             if key in second['files'] and key!='features/35-117.jsonl':
                 self.assertEqual(row,second['files'][key])
 
+    def test_metadata_auth_is_not_inherited_or_redirected(self):
+        import os
+        from unittest.mock import Mock
+        responses=[Mock(status_code=200),Mock(status_code=200)]
+        responses[0].json.return_value=dict(id=1495134299,full_name='Gayb0iiiii/wa-maps-data',
+                                           visibility='public',archived=False)
+        responses[1].json.return_value=[]
+        with patch.dict(os.environ,{'WA_REPO_METADATA_TOKEN':'fixture'}), patch(
+                'requests.Session.get',side_effect=responses) as get:
+            base,prior=pipeline.previous()
+            self.assertIsNone(prior)
+            self.assertNotIn('WA_REPO_METADATA_TOKEN',os.environ)
+            self.assertEqual(len(base['files']),4213)
+            self.assertEqual(get.call_count,2)
+            for call in get.call_args_list:
+                self.assertTrue(call.args[0].startswith('https://api.github.com/repos/Gayb0iiiii/wa-maps-data'))
+                self.assertFalse(call.kwargs['allow_redirects'])
+                self.assertEqual(call.kwargs['headers']['Authorization'],'Bearer fixture')
+
     def test_gates(self):
         _,first=self.make({'files':{}})
         for k in self.inv['files']:

@@ -38,5 +38,7 @@ jobs:
           python3 -m unittest discover -s data-tools -v
           python3 -m unittest discover -s client -v
       - name: Validate WA snapshot and regional build
+        env:
+          WA_REPO_METADATA_TOKEN: ${{ github.token }}
         run: |
           python3 data-tools/pipeline.py --cache "$RUNNER_TEMP/wa-cache"

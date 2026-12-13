@@ -49,13 +49,19 @@ def compare(old, new):
 def previous(public=None):
     import requests
     api='https://api.github.com/repos/Gayb0iiiii/wa-maps-data'
+    # GitHub-hosted runners can share a depleted anonymous REST limit. Scope
+    # the ephemeral read-only job token to these fixed API requests only.
+    token=os.environ.pop('WA_REPO_METADATA_TOKEN',None)
+    meta_headers={'Accept':'application/vnd.github+json'}
+    if token:
+        meta_headers['Authorization']='Bearer '+token
     # A transient 404 on latest alone must not reset the release sequence.
     def lookup(path):
         for n in range(3):
             try:
                 with requests.Session() as s:
                     s.auth=lambda r:r
-                    r=s.get(api+path, timeout=(8,25),allow_redirects=False)
+                    r=s.get(api+path, headers=meta_headers, timeout=(8,25),allow_redirects=False)
                     if r.status_code!=200:raise OSError(f'GitHub read status {r.status_code}')
                     return r.json()
             except (requests.RequestException,OSError,ValueError):
