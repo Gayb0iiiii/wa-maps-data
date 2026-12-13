@@ -1,0 +1,76 @@
+{
+  "status": "held",
+  "code_commit": "2a4a9be224a6e39dd67a0c3e58150ec65f6f267b",
+  "workflow": "https://github.com/Gayb0iiiii/wa-maps-data/actions/runs/49125352546",
+  "channel_sequence": null,
+  "compared_to": "baseline-inventory.json",
+  "source_watermarks": {
+    "ga": {
+      "copyright": "© Commonwealth of Australia (Geoscience Australia) 2016. Creative Commons Attribution 4.0 International Licence.",
+      "licence": "CC BY 4.0",
+      "objects": 44931,
+      "retrieved": "2026-12-13T15:07:37.903644+00:00",
+      "sha256": "eba057a54ee7161204426c02980dd7ac4f3c22bedcc8451983cfad83d9ff57a3",
+      "source": "https://services.ga.gov.au/gis/rest/services/Topographic_Base_Map/MapServer/434",
+      "survey_date": null
+    },
+    "osm": {
+      "attribution": "© OpenStreetMap contributors via Geofabrik",
+      "bytes": 117120319,
+      "latest_md5": "756717b4eee52ea754e8b0c8a83dc5d6",
+      "license": "ODbL-1.0",
+      "license_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+      "md5": "756717b4eee52ea754e8b0c8a83dc5d6",
+      "method": "snapshot",
+      "poll": "updated",
+      "replication_url": "https://download.geofabrik.de/australia-oceania/australia/western-australia/updates",
+      "sequence": 249,
+      "sha256": "f3b87625fdb428252b4874987c2a8b95e35e1044a61b39b4ae28e07e19a28df6",
+      "timestamp": "2026-12-12T21:21:21Z",
+      "url": "https://download.geofabrik.de/australia-oceania/australia/western-australia/western-australia-261212.osm.pbf",
+      "validators": {
+        "ETag": "\"6fb1d3f-66278d2f08fd9\"",
+        "Last-Modified": "Sun, 13 Dec 2026 00:15:34 GMT"
+      }
+    }
+  },
+  "checks": {
+    "offline_tests": 51,
+    "regional_atlas_files": 272,
+    "albany_edit_single_object_bytes": 617856
+  },
+  "candidate_compressed_bytes": 170606392,
+  "projected_delta": {
+    "by_layer": {
+      "atlas": 189,
+      "features": 45,
+      "tiles": 27
+    },
+    "changed_files": 3327,
+    "equivalent": 3066,
+    "inventory_sha256": "706bfd1ef48d91997bb79afc47a9cd9f93c992d6660a9baebfe1f06242e0e2a1",
+    "local_tiles": 3066,
+    "objects": 261,
+    "payload_bytes": 102515789,
+    "previous_channel_sha256": null,
+    "raw_changed": 3327,
+    "reasons": [
+      "over 25 MiB",
+      "atlas churn",
+      "non-reproducible routing graph"
+    ],
+    "removed_files": 0,
+    "repeat": {
+      "body_differences": [
+        "0/001/333.gph",
+        "0/001/423.gph",
+        "2/000/335/263.gph"
+      ],
+      "equal_bodies": 3090,
+      "exact": 0,
+      "total": 3093
+    },
+    "skipped_files": 3952
+  },
+  "published_payload_bytes": 0
+}
