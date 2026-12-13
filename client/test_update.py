@@ -243,6 +243,68 @@ class Case(unittest.TestCase):
         self.assertEqual(activate(self.root,None,nullcontext(Reader()),True),"recovered")
         self.assertEqual(current(self.root), old)
 
+    def test_shared_graph_body_from_active_and_seed(self):
+        name = "tiles/2/000/316/545.gph"
+        prior = self.components[name]
+        self.check(True, Reader())
+        baseline = self.digest
+        target = b"Q"*272 + prior[272:]
+        hint = {"prefix_b64":base64.b64encode(target[:272]).decode(),
+                "body_sha256":sha(target[272:])}
+        self.components[name] = target
+        self.publish(2, lambda files: files[name].update(reuse_body=hint))
+        cloned = self.root.parent / "seeded"
+        with locked(cloned, self.key):
+            seed(cloned, self.root)
+            h = HTTP()
+            h.opener = self.origin
+            report = {}
+            run(cloned,self.key,h,report)
+            self.assertEqual((cloned/"generations"/self.digest/"pack"/name).read_bytes(),target)
+            self.assertEqual((h.received["payload"],report["reconstructed_tiles"]),(0,1))
+        self.check(reader=Reader())
+        self.assertEqual((self.http.received["payload"],self.report["reconstructed_tiles"]),(0,1))
+        self.assertEqual((self.root/"current/pack"/name).read_bytes(),target)
+        self.assertEqual((self.root/"generations"/baseline/"pack"/name).read_bytes(),prior)
+
+    def test_graph_reuse_failures_fetch_only_signed_target(self):
+        name = "tiles/0/001/243.gph"
+        self.components[name] = b"x"*272 + b"body"
+        self.check(True, Reader())
+        for seq, fault in enumerate(["length","body","raw","gzip","seal"],2):
+            header = bytes([seq])*272
+            hint = {"prefix_b64":base64.b64encode(header).decode(),"body_sha256":sha(b"body")}
+            self.components[name] = header + b"body"
+            if fault == "length":
+                hint["prefix_b64"] = base64.b64encode(header[:-1]).decode()
+            if fault == "body":
+                hint["body_sha256"] = "0"*64
+            if fault == "raw":
+                hint["prefix_b64"] = base64.b64encode(b"x"*272).decode()
+            if fault == "seal":
+                (self.root/"generations"/(current(self.root)+".seal")).write_bytes(b"bad")
+            self.publish(seq,lambda f:f[name].update(reuse_body=hint))
+            with (patch("update.gzip.compress",return_value=b"wrong") if fault == "gzip"
+                  else nullcontext()):
+                self.check()
+            self.assertEqual(self.http.received["payload"],self.files[name]["size"])
+            self.assertEqual(self.report["reconstructed_tiles"],0)
+            result = self.root/"generations"/self.digest/"pack"/name
+            self.assertEqual(result.read_bytes(),self.components[name])
+
+    def test_graph_body_requires_same_key_and_large_transfer_approval(self):
+        name = "tiles/2/000/316/545.gph"
+        self.check(True, Reader())
+        old = self.components.pop(name)
+        other = "tiles/2/000/316/547.gph"
+        self.components[other] = b"y"*272+old[272:]
+        hint = {"prefix_b64":base64.b64encode(b"y"*272).decode(),"body_sha256":sha(old[272:])}
+        self.publish(2,lambda f:f[other].update(reuse_body=hint))
+        with self.assertRaisesRegex(Refused,"approval"):
+            self.check()
+        self.assertEqual(self.report["payload_required"],self.files[other]["size"])
+        self.assertEqual(self.http.received["payload"],0)
+
     def test_mock_supervisor_wire(self):
         self.check(True)
         link = self.root.parent / "mock.sock"

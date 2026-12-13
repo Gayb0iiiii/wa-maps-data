@@ -27,3 +27,17 @@ Reads make up to three attempts for transient errors. A write timeout, authentic
 If the final write may have succeeded, check the REST latest tag, anonymous channel hash, signature, manifest and objects before deciding to resume. A post-publication verification failure leaves promotion status uncertain. Never assume the previous pointer is still current, never decrement sequence numbers, and never discard the previous known-good generation. Restore a previous data generation through a higher signed sequence after investigation if necessary.
 
 Run the offline publication tests from the repository root with `python3 -m unittest discover -s data-tools -p test_publish.py -v`.
+
+## Private runner entry point
+
+Configure a clean reviewed checkout on the trusted server and one private 0700 cache outside it. Install the pinned build dependencies as in README.md. A public verification key can be supplied as a pinned raw 32-byte file. For the read-only CI validator alone, a reviewed public key may also be committed as publisher.pub.hex. Do not use the latter as a device's initial source of trust.
+
+Prepare with the signing credential mounted only during the trusted preparation job. The key file must be a 32-byte Ed25519 seed owned by the runner and readable only by that owner. Never use the signing key in the untrusted validation job. No upload credential is present during preparation.
+
+    python3 data-tools/runner.py prepare --cache "$CACHE" --public-key "$PUBLIC_KEY_FILE" --key-file "$SIGNING_KEY_FILE"
+
+The process builds in a new folder, validates the restored data, rejects any hold, signs only eligible changed targets and leaves a durable pending bundle in the runner cache. Once the separate publishing phase is authorised, unmount the signing key, inject the limited WA_PUBLISH_TOKEN, use the same protected checkout and cache, and run the following command.
+
+    python3 data-tools/runner.py publish --cache "$CACHE" --public-key "$PUBLIC_KEY_FILE"
+
+No shell process should receive the secret as a command line argument. Do not trigger a second scheduler. Save the source audit from a successful sequence in Git after reviewing it for public-only data. Already published, interrupted or conflicting remote states require reconciliation as described above. Stop if the exact pending commit cannot be verified.

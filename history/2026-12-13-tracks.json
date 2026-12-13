@@ -1,0 +1,121 @@
+{
+  "alias_evidence": {
+    "after": 130,
+    "before": null,
+    "comparison": null
+  },
+  "distinct_alias_pairs": {
+    "added": 14,
+    "after": 78,
+    "before": 65,
+    "removed": 1
+  },
+  "distinct_shapes": {
+    "added": 0,
+    "after": 93896,
+    "before": 93897,
+    "removed": 1
+  },
+  "groups": {
+    "after": 5428,
+    "before": 4363
+  },
+  "nonzero_shapes": {
+    "added": 0,
+    "after": 93896,
+    "before": 93896,
+    "removed": 0
+  },
+  "schema": "wa-atlas-comparison-v1",
+  "sources": {
+    "GA": {
+      "description_or_flags_only": 0,
+      "displayed_ids": {
+        "added": 0,
+        "after": 44930,
+        "before": 44931,
+        "removed": 1
+      },
+      "distinct_shapes": {
+        "added": 0,
+        "after": 44954,
+        "before": 44955,
+        "removed": 1
+      },
+      "geometry_edits_on_shared_ids": 0,
+      "id_shape_pairs": {
+        "added": 0,
+        "after": 44954,
+        "before": 44955,
+        "removed": 1
+      },
+      "nonzero_shapes": {
+        "added": 0,
+        "after": 44954,
+        "before": 44954,
+        "removed": 0
+      },
+      "quarantined_ids": {
+        "added": 1,
+        "after": 1,
+        "before": 0,
+        "removed": 0
+      },
+      "recorded_ids": {
+        "added": 0,
+        "after": 44931,
+        "before": 44931,
+        "removed": 0
+      }
+    },
+    "OSM": {
+      "description_or_flags_only": 1726,
+      "displayed_ids": {
+        "added": 0,
+        "after": 48918,
+        "before": 48918,
+        "removed": 0
+      },
+      "distinct_shapes": {
+        "added": 0,
+        "after": 48942,
+        "before": 48942,
+        "removed": 0
+      },
+      "geometry_edits_on_shared_ids": 0,
+      "id_shape_pairs": {
+        "added": 0,
+        "after": 48942,
+        "before": 48942,
+        "removed": 0
+      },
+      "nonzero_shapes": {
+        "added": 0,
+        "after": 48942,
+        "before": 48942,
+        "removed": 0
+      },
+      "quarantined_ids": {
+        "added": 0,
+        "after": 0,
+        "before": 0,
+        "removed": 0
+      },
+      "recorded_ids": {
+        "added": 0,
+        "after": 48918,
+        "before": 48918,
+        "removed": 0
+      }
+    }
+  },
+  "units": {
+    "alias_evidence": "Source, ID, tag, alias, confidence and location. Null means provenance unavailable",
+    "displayed_ids": "OSM way or GA object IDs represented by at least one displayed line",
+    "distinct_alias_pairs": "Case-folded title and alias, whitespace collapsed, including guide and unnamed entries",
+    "distinct_shapes": "Exact encoded v1 line chunks, direction and split points retained, IDs ignored",
+    "groups": "Search results only. None of these metrics count connected or drivable routes",
+    "nonzero_shapes": "Distinct shapes with at least two distinct vertices",
+    "recorded_ids": "Original IDs with geometry or a quarantine entry by source"
+  }
+}

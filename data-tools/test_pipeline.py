@@ -1,0 +1,76 @@
+"""Offline regression tests for change gates, body reuse and signing."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import gzip
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from unittest.mock import patch
+
+import pipeline, runner, manifest, protocol
+
+
+class PipelineTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.seed=Ed25519PrivateKey.generate()
+        self.pin=self.seed.public_key().public_bytes_raw()
+        self.feed=self.root/'feed'
+        (self.feed/'objects').mkdir(parents=True)
+        self.inv=dict(osm='2026-12-12',files={},graph={'dataset_id':'1','build_id':2})
+        for name in ['atlas/index.json','atlas/overview.json','land/35-117.jsonl','search/35-117.jsonl',
+                     'features/35-117.jsonl','overview/35-117.jsonl','tiles/0/001/423.gph',
+                     'tiles/1/021/177.gph','tiles/2/000/316/546.gph']:
+            self.add(name,name.encode())
+
+    def add(self,name,raw):
+        obj=gzip.compress(raw,compresslevel=5,mtime=0)
+        key=protocol.sha(obj)
+        (self.feed/'objects'/(key+'.gz')).write_bytes(obj)
+        self.inv['files'][name]=dict(sha256=key,size=len(obj),raw_sha256=protocol.sha(raw),
+                                    raw_size=len(raw),bounds=[117,-36,118,-35])
+
+    def make(self,previous):
+        dest=self.root/str(previous.get('sequence',0)+1)
+        stats=manifest.assemble(self.inv,previous,dict(test=True),'f'*40,self.feed,dest,self.seed.sign,self.pin)
+        c=protocol.channel((dest/'channel.json').read_bytes(),self.pin)
+        return stats,protocol.manifest((dest/'manifest.json').read_bytes(),c,self.pin)
+
+    def test_reuse_deletion_and_rollback_binding(self):
+        stats,first=self.make({'files':{}})
+        self.assertEqual(stats['new_objects'],9)
+        self.assertFalse(runner.changes_allowed(pipeline.compare(first,self.inv)))
+        self.add('features/35-117.jsonl',b'changed')
+        del self.inv['files']['search/35-117.jsonl']
+        self.add('search/35-118.jsonl',b'new')
+        stats,second=self.make(first)
+        self.assertEqual(stats['new_objects'],2)
+        self.assertEqual(second['sequence'],2)
+        self.assertNotIn('search/35-117.jsonl',second['files'])
+        for key,row in first['files'].items():
+            if key in second['files'] and key!='features/35-117.jsonl':
+                self.assertEqual(row,second['files'][key])
+
+    def test_gates(self):
+        _,first=self.make({'files':{}})
+        for k in self.inv['files']:
+            self.add(k,b'new'+k.encode())
+        with self.assertRaisesRegex(ValueError,'churn'):
+            runner.changes_allowed(pipeline.compare(first,self.inv))
+        with self.assertRaisesRegex(ValueError,'graph'):
+            runner.changes_allowed({'reasons':['non-reproducible routing graph']})
+
+    def test_exclusive_build_and_cleanup(self):
+        cache=self.root/'cache'
+        with pipeline.locked(cache) as temp:
+            with self.assertRaises(BlockingIOError):
+                with pipeline.locked(cache):self.fail('concurrent build')
+        self.assertFalse(temp.exists())
+
+    def test_seam_bounds_and_invalid_geometry(self):
+        self.assertEqual(manifest.spatial(b'["A",-35.1,117.9,0]\n["B",-35.2,118.1,0]','search'),
+                         [117.9,-35.2,118.1,-35.1])
+        with self.assertRaises(ValueError):
+            manifest.spatial(b'["A",-95,117.9,0]','search')

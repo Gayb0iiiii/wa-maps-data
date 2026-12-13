@@ -11,7 +11,7 @@ def get(query=None):
     for n in range(3):
         try:
             r = requests.get(URL+('/query' if query else ''), params={'f':'json',**(query or {})},
-                             timeout=(10,65),allow_redirects=False)
+                             timeout=(10,65),allow_redirects=False,auth=lambda request:request)
             r.raise_for_status()
             obj = r.json()
             if 'error' in obj or obj.get('exceededTransferLimit'): raise ValueError('GA incomplete')
@@ -58,7 +58,7 @@ def refresh(cache,force=False):
         with tempfile.TemporaryDirectory(dir=cache) as tmp:
             stage=Path(tmp)
             info=get()
-            if info['name']!='TOPO250K_Roads' or info['id']!=434 or 'Geoscience Australia' not in info['copyrightText']:
+            if info['name']!='TOPO250K_Roads' or info['id']!=434 or 'Geoscience Australia' not in info['copyrightText'] or 'Creative Commons Attribution 4.0' not in info['copyrightText']:
                 raise ValueError('GA attribution or schema changed')
             keys=ids()
             (stage/'gaids').write_text(json.dumps(keys))

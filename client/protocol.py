@@ -132,6 +132,7 @@ def verify_object(path, entry):
         data = source.read(entry["raw_size"] + 1)
     require(len(data) == entry["raw_size"] and sha(data) == entry["raw_sha256"],
             "decompressed size or hash mismatch")
+    return data
 
 
 def fsync_dir(path):

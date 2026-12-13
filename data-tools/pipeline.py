@@ -17,7 +17,7 @@ import download_ga, upstream, regions, restore, qa
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT/'client'))
-import protocol
+import protocol, manifest, audit, tracks
 
 
 def compare(old, new):
@@ -25,19 +25,25 @@ def compare(old, new):
     changes = sorted(k for k, v in b.items() if a.get(k, {}).get('raw_sha256') != v['raw_sha256'])
     removed = sorted(a.keys() - b.keys())
     have = {v['raw_sha256'] for v in a.values()}
-    need = {v['raw_sha256']: v['size'] for v in b.values() if v['raw_sha256'] not in have}
-    counts = Counter(k.split('/')[0] for k in changes + removed)
+    local = {k for k in changes if k.startswith('tiles/') and 'reuse_body' in b[k]
+             and b[k]['reuse_body']['body_sha256']==a.get(k,{}).get('semantic_sha256')}
+    need = {v['raw_sha256']:v['size'] for k,v in b.items()
+            if k not in local and v['raw_sha256'] not in have}
+    relevant = [k for k in changes if k not in local]
+    counts = Counter(k.split('/')[0] for k in relevant + removed)
     prior = Counter(k.split('/')[0] for k in a)
     reasons = []
     if not a or not b: reasons.append('empty generation')
     if sum(need.values()) > 25 * 1024**2: reasons.append('over 25 MiB')
-    if len(changes) + len(removed) > .20 * len(a): reasons.append('statewide component churn')
+    if len(relevant) + len(removed) > .20 * len(a): reasons.append('statewide component churn')
     for layer, count in counts.items():
         if count > max(5, prior[layer]*.25): reasons.append(layer + ' churn')
     if len(removed) > max(4, len(a)*.01): reasons.append('unexpected deletions')
     return dict(changed=changes, removed=removed, by_layer=dict(counts), reasons=reasons,
-                payload_bytes=sum(need.values()), objects=len(need),
-                skipped_files=sum(v['raw_sha256'] in have for v in b.values()))
+                payload_bytes=sum(need.values()), objects=len(need), local_tiles=len(local),
+                skipped_files=len(b)-len(need), raw_changed=len(changes),
+                equivalent=sum(b[k].get('semantic_sha256')==a.get(k,{}).get('semantic_sha256')
+                               and 'semantic_sha256' in b[k] for k in changes))
 
 
 def previous(public=None):
@@ -60,7 +66,11 @@ def previous(public=None):
     qa.check(repo['id']==1495134299 and repo['full_name']=='Gayb0iiiii/wa-maps-data'
              and repo['visibility']=='public' and not repo['archived'],'repository changed')
     if lookup('/releases?per_page=1')==[]:
-        return json.loads((ROOT/'baseline-inventory.json').read_bytes()),None
+        base=json.loads((ROOT/'baseline-inventory.json').read_bytes())
+        bodies=json.loads((ROOT/'history/baseline-tile-bodies.json').read_bytes())
+        for path,body in bodies.items():
+            base['files']['tiles/'+path]['semantic_sha256']=body
+        return base,None
     qa.check(public is not None,'Existing releases require a pinned verification key')
     latest=lookup('/releases/latest')
     transport=protocol.HTTP()
@@ -96,11 +106,36 @@ def build(cache, work, old):
     regions.build(work,feed)
     inv=json.loads((feed/'inventory.json').read_bytes())
     protocol.check_files(inv['files'])
-    report=compare(old,inv)
-    report['sources']=dict(osm=osm,ga=ga)
     target=work/'restored'
     restore.restore(feed,target)
     qa.validate(target)
+    desc=manifest.describe(feed,target)
+    (work/'described.json').write_bytes(protocol.canonical(desc))
+    report=compare(old,desc)
+    report['sources']=dict(osm=osm,ga=ga)
+    if 'sequence' in old:
+        prior=cache/('sequence-'+str(old['sequence']))/'atlas'
+        if prior.is_dir():
+            # Verify the historical atlas against the previous signed manifest.
+            for k,v in old['files'].items():
+                if k.startswith('atlas/'):
+                    qa.check(upstream.sha_file(prior/Path(k).name)==v['raw_sha256'],'old atlas cache changed')
+            report['tracks']=tracks.compare(prior,target/'web/atlas')
+        else:
+            report['tracks']='prior atlas unavailable'
+    if any(k.startswith('tiles/') for k in report['changed']+report['removed']):
+        # Build twice from the exact same input. A different graph is never promoted.
+        again=work/'repeat'
+        (again/'tiles').mkdir(parents=True)
+        config=json.loads((work/'build.json').read_bytes())
+        config['mjolnir']['tile_dir']=str(again/'tiles')
+        (again/'build.json').write_text(json.dumps(config))
+        execute(['valhalla_build_tiles','-c','build.json','-j','1',pbf],again)
+        result=audit.repeat(target/'pack/tiles',again/'tiles')
+        report['repeat']=result
+        if result['exact']!=result['total']:
+            report['reasons'].append('non-reproducible routing graph')
+    qa.check(upstream.sha_file(pbf)==osm['sha256'],'input changed before validation finished')
     execute([sys.executable,HERE/'test_change.py',target,feed/'inventory.json'],work)
     report['inventory_sha256']=upstream.sha_file(feed/'inventory.json')
     return report
@@ -125,6 +160,8 @@ def main():
     cache=args.cache.resolve()
     with locked(cache) as work:
         pub=args.public_key.read_bytes() if args.public_key else None
+        if pub is None and (ROOT/'publisher.pub.hex').is_file():
+            pub=bytes.fromhex((ROOT/'publisher.pub.hex').read_text().strip())
         old,predecessor=previous(pub)
         print('Prior signed release',old.get('sequence','none, comparing to starter baseline'),flush=True)
         report=build(cache,work,old)

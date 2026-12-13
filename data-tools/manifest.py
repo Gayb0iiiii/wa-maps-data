@@ -1,0 +1,146 @@
+"""Immutable full targets. No live keys, network writes or edits to native tiles."""
+import base64
+import gzip
+import json
+import math
+from pathlib import Path
+import sys
+import re
+import shutil
+
+from valhalla import _valhalla as native
+from shapely import from_wkb
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'client'))
+from protocol import ASSET, canonical, check_files, sha, require, manifest, channel, verify_object
+
+CREDITS=[
+    '© OpenStreetMap contributors via Geofabrik. https://www.openstreetmap.org/copyright',
+    'OSM derivative and joint directory under ODbL 1.0. https://opendatacommons.org/licenses/odbl/1-0/',
+    '© Commonwealth of Australia (Geoscience Australia) 2016. TOPO250K Roads 434, WA Track selection, reprojected, rounded and grouped. Historical reference only. https://creativecommons.org/licenses/by/4.0/',
+    'Guide names and links only. Access and road conditions unknown unless separately verified.',
+    'Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)'
+]
+
+
+def graph_details(path, build_id):
+    data=path.read_bytes()
+    h=native.GraphTileHeader.from_bytes(data)
+    offset=h.byte_size()
+    require(offset==272 and h.version=='3.9.3' and h.end_offset==len(data)
+            and h.graphid==native.GraphId.from_tile_path(str(path))
+            and h.build_id==build_id and h.to_bytes()==data[:offset], 'incoherent native tile')
+    west,south=native.get_tile_base_lon_lat(h.graphid)
+    step=(4.,1.,.25)[h.graphid.level()]
+    body=sha(data[offset:])
+    # The prefix is copied verbatim from the validated target. Never rewrite,
+    # mask, patch or synthesise Valhalla fields. The entire target hash wins.
+    return dict(bounds=[west,south,west+step,south+step],
+                semantic_sha256=body, native_tile_checksum=h.tile_checksum,
+                reuse_body=dict(prefix_b64=base64.b64encode(data[:offset]).decode(),
+                                body_sha256=body)),h.dataset_id
+
+
+def spatial(raw,layer):
+    w,s,e,n=180.,90.,-180.,-90.
+    for line in raw.splitlines():
+        row=json.loads(line)
+        if layer=='search':
+            y=Y=float(row[1]); x=X=float(row[2])
+        else:
+            x,X,y,Y=row[:4] if layer=='land' else row[-4:]
+            if layer=='land':
+                shape=from_wkb(base64.b64decode(row[-1],validate=True))
+                require(shape.is_valid and not shape.is_empty,'land geometry')
+            else:
+                coords=json.loads(row[4])
+                require(len(coords)>=(1 if row[1]=='place' else 2) and
+                        all(-90<=a<=90 and -180<=b<=180 for a,b in coords),'feature geometry')
+        require(-180<=x<=X<=180 and -90<=y<=Y<=90,'component coordinates')
+        w,s,e,n=min(w,x),min(s,y),max(e,X),max(n,Y)
+    require(w<=e and s<=n,'empty component')
+    return [w,s,e,n]
+
+
+def describe(feed,stage):
+    inv=json.loads((feed/'inventory.json').read_bytes())
+    check_files(inv['files'])
+    tiles=stage/'pack/tiles'
+    build=native.compute_tileset_build_id(str(tiles))
+    datasets=set()
+    index=json.loads((stage/'web/atlas/index.json').read_bytes())
+    for name,entry in inv['files'].items():
+        layer=name.split('/')[0]
+        if layer=='tiles':
+            info,dataset=graph_details(stage/'pack'/name,build)
+            datasets.add(dataset)
+            entry.update(info)
+            require(sha((stage/'pack'/name).read_bytes())==entry['raw_sha256'],'staged graph changed')
+            continue
+        data=gzip.decompress((feed/'objects'/(entry['sha256']+'.gz')).read_bytes())
+        require(sha(data)==entry['raw_sha256'],'object changed after restoration')
+        if layer=='atlas':
+            code=Path(name).stem
+            if code in ('overview','index'):
+                # Shared files include border spill from the WA extract.
+                box=[-180,-90,180,90]
+            else:
+                south,west,north,east=index['tiles'][code]
+                box=[west,south,east,north]
+            atlas=json.loads(data)
+            if code=='index':
+                atlas['groups'].sort(key=lambda g:g['id'])
+            elif code=='overview':
+                for rows in atlas.values():rows.sort(key=canonical)
+            else:
+                atlas.sort(key=canonical)
+            entry['semantic_sha256']=sha(canonical(atlas))
+        else:
+            box=spatial(data,layer)
+            # regions.py canonicalises rows and sorts them independently of SQLite rowids.
+            entry['semantic_sha256']=entry['raw_sha256']
+        entry['bounds']=box
+    require(len(datasets)==1,'mixed graph datasets')
+    inv['graph']=dict(build_id=build,dataset_id=str(datasets.pop()))
+    return inv
+
+
+def envelope(value,sign):
+    return canonical(dict(signed=value,signature=base64.b64encode(sign(canonical(value))).decode()))
+
+
+def assemble(inv,prev,sources,commit,feed,bundle,sign,public):
+    """Called only by the private release runner after gates and change checks."""
+    require(re.fullmatch('[0-9a-f]{40}',commit),'commit required')
+    check_files(inv['files'])
+    seq=prev.get('sequence',0)+1
+    prior={v['raw_sha256']:v for v in prev['files'].values() if 'url' in v}
+    by_raw={}
+    rows={}
+    (bundle/'objects').mkdir(parents=True)
+    for name,row in sorted(inv['files'].items()):
+        rec=dict(row)
+        key=rec['raw_sha256']
+        existing=prior.get(key) or by_raw.get(key)
+        if existing:
+            require(existing['raw_size']==rec['raw_size'],'inconsistent size')
+            for k in ('sha256','size','url','version'):rec[k]=existing[k]
+        else:
+            file=rec['sha256']+'.gz'
+            src=feed/'objects'/file
+            verify_object(src,rec)
+            shard=len(by_raw)//800+1
+            rec.update(url=f'{ASSET}{seq}-{shard}/{file}',version=seq)
+            by_raw[key]=rec
+            shutil.copyfile(src,bundle/'objects'/file)
+        rows[name]=rec
+    check_files(rows,seq)
+    common=dict(schema='wa-regions-v1',valhalla='3.9.3',sequence=seq,osm=inv['osm'],sources=sources)
+    target=envelope(dict(common,files=rows,graph=inv['graph'],commit=commit,attribution=CREDITS),sign)
+    ptr=envelope(dict(common,manifest_size=len(target),manifest_url=f'{ASSET}{seq}/manifest.json',
+                      manifest_sha256=sha(target)),sign)
+    manifest(target,channel(ptr,public),public)
+    (bundle/'manifest.json').write_bytes(target)
+    (bundle/'channel.json').write_bytes(ptr)
+    return dict(sequence=seq,manifest_bytes=len(target),pointer_bytes=len(ptr),
+                new_objects=len(by_raw),new_compressed_bytes=sum(v['size'] for v in by_raw.values()))

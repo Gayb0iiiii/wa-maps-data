@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Separate WA map updater. No scheduler, service installer or device access."""
 import argparse
+import base64
+import gzip
 import contextlib
 import fcntl
 import hashlib
@@ -14,9 +16,11 @@ import sys
 import tempfile
 import time
 
+from cryptography.exceptions import InvalidSignature
+
 from activation import Supervisor, activate, current
 from protocol import (CHANNEL, HTTP, MIB, Refused, atomic, canonical, channel, check_common,
-                      check_files, fsync_dir, manifest, parse, require, sha, verify_object)
+                      check_files, fsync_dir, manifest, parse, require, sha, verify, verify_object)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data-tools"))
 from regions import build
 from restore import restore
@@ -157,6 +161,13 @@ def seed(root, source, inventory=None):
                     pass
             atomic(target, f.read_bytes())
             verify_object(target, o)
+    # Store only the public object lookup after a complete verified seed.
+    lookup = {field: old[field] for field in ("schema", "valhalla", "osm")}
+    lookup["files"] = {
+        name: {k: item[k] for k in ("size", "sha256", "raw_size", "raw_sha256")}
+        for name, item in old["files"].items()
+    }
+    atomic(root / "seed.json", canonical(lookup))
     return len(objects)
 
 
@@ -204,6 +215,71 @@ def seal(folder, flush=False):
     return result.hexdigest().encode()
 
 
+def local_sources(root, key):
+    """Only a sealed, authenticated active generation or an explicit local seed."""
+    active = current(root)
+    if active:
+        folder = root / "generations" / active
+        try:
+            envelope = limited(folder / "manifest.json", 8*MIB)
+            require(sha(envelope) == active and limited(folder.with_suffix(".seal"), 64)
+                    == seal(folder), "unsealed generation")
+            old = verify(envelope, key)
+            check_files(old["files"], old["sequence"])
+        except (OSError, ValueError, KeyError, TypeError, InvalidSignature):
+            pass
+        else:
+            yield folder / "pack", old["files"]
+    if (root / "seed.json").exists():
+        try:
+            seeded = parse(limited(root / "seed.json", 8*MIB))
+            check_common(seeded)
+            check_files(seeded["files"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        yield None, seeded["files"]
+
+
+def local_tile(root, name, entry, sources):
+    """Optional byte-exact reconstruction. No interpretation of graph fields."""
+    if not (name.startswith("tiles/") and name.endswith(".gph")):
+        return None
+    hint = entry.get("reuse_body")
+    if not isinstance(hint, dict) or set(hint) != {"prefix_b64", "body_sha256"}:
+        return None
+    if not isinstance(hint["prefix_b64"], str) or len(hint["prefix_b64"]) != 364:
+        return None
+    try:
+        first = base64.b64decode(hint["prefix_b64"], validate=True)
+    except (TypeError, ValueError):
+        return None
+    if len(first) != 272 or entry["raw_size"] <= len(first):
+        return None
+    for pack, files in sources:
+        source = files.get(name)
+        if not source or source["raw_size"] != entry["raw_size"]:
+            continue
+        try:
+            if pack is None:
+                previous = verify_object(root / "objects" / (source["sha256"] + ".gz"), source)
+            else:
+                previous = limited(pack / name, source["raw_size"])
+                if len(previous) != source["raw_size"] or sha(previous) != source["raw_sha256"]:
+                    continue
+        except (OSError, ValueError, EOFError):
+            continue
+        body = previous[len(first):]
+        if sha(body) != hint["body_sha256"]:
+            continue
+        target = first + body
+        if len(target) != entry["raw_size"] or sha(target) != entry["raw_sha256"]:
+            continue
+        obj = gzip.compress(target, compresslevel=5, mtime=0)
+        if len(obj) == entry["size"] and sha(obj) == entry["sha256"]:
+            return obj
+    return None
+
+
 def stage(root, d, digest):
     dest = root / "generations" / digest
     receipt = dest.with_suffix(".seal")
@@ -249,9 +325,11 @@ def run(root, key, http, report, approval=None, supervisor=None, offline=False):
         return
     if not dest.exists():
         require(not offline, "no complete staged generation")
-        unique = {o["sha256"]: o for o in d["files"].values()}
+        unique = {o["sha256"]: (name, o) for name, o in d["files"].items()}
         missing = []
-        for code, entry in unique.items():
+        sources = None
+        reconstructed = 0
+        for code, (name, entry) in unique.items():
             path = root / "objects" / (code + ".gz")
             if path.exists():
                 try:
@@ -259,11 +337,22 @@ def run(root, key, http, report, approval=None, supervisor=None, offline=False):
                     continue
                 except (Refused, OSError, EOFError):
                     path.unlink()
+            if name.startswith("tiles/") and name.endswith(".gph") and "reuse_body" in entry:
+                if sources is None:
+                    sources = list(local_sources(root, key))
+                obj = local_tile(root, name, entry, sources)
+                if obj is not None:
+                    disk(root, len(obj))
+                    atomic(path, obj)
+                    verify_object(path, entry)
+                    reconstructed += 1
+                    continue
             missing.append((path, entry, prefix(path, entry)))
         size = sum(o["size"] - offset for _, o, offset in missing)
-        whole = sum(o["size"] for o in unique.values())
+        whole = sum(o["size"] for _, o in unique.values())
         report.update(payload_required=size, skipped_files=len(d["files"])-len(missing),
-                      missing_objects=len(missing), total_compressed=whole)
+                      missing_objects=len(missing), total_compressed=whole,
+                      reconstructed_tiles=reconstructed)
         # Only explicit consent bound to this manifest and remaining body bytes can override.
         if size and (size*4 > whole or size > 64*MIB or len(missing) == len(unique)):
             report["approval_required"] = f"{digest}:{size}"
