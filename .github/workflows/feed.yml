@@ -1,0 +1,42 @@
+name: WA regional feed
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'history/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wa-regions-v1
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.repository == 'Gayb0iiiii/wa-maps-data' && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      PYTHONHASHSEED: '0'
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Fetch exact public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install locked Python 3.12 wheels
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
+      - name: Offline verification
+        run: |
+          python3 -m unittest discover -s data-tools -v
+          python3 -m unittest discover -s client -v
+      - name: Validate WA snapshot and regional build
+        run: |
+          python3 data-tools/pipeline.py --cache "$RUNNER_TEMP/wa-cache"

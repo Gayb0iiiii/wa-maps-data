@@ -1,0 +1,63 @@
+# WA Maps updater for a separate Linux installation
+
+The client only reads public HTTPS release assets. It has no publisher credentials, updater daemon, service installer, device discovery or commands from the feed. The **default is staging only**. Switching requires a trusted reader supervisor supplied by the integrating application. A compatible phone client can implement the same wire checks and activation transaction with native storage and reader APIs.
+
+## Prepare a separate copy
+
+Use a trusted, read-only package containing `client/`, `data-tools/regions.py`, `data-tools/restore.py`, `LICENSE`, `NOTICE` and the applicable notices. Keep the code, trusted key and managed cache outside all application and personal data directories. Use a private local Linux filesystem supporting durable atomic rename, symlinks, directory fsync and flock. Do not use a shared writable location.
+
+Use Python 3.12 with SQLite FTS5 and RTree. From the package directory on a test machine, the following prepares the client and runs its synthetic tests. Install from a trusted package index or a reviewed wheelhouse for the target architecture.
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: -r client/requirements.txt
+.venv/bin/python -m unittest discover -s client -v
+```
+
+The tests generate ephemeral Ed25519 keys and use mock readers, synthetic objects and an in-memory HTTP origin. They exercise the wire protocol, object resume, skipped releases, SQLite assembly, disk checks and recovery. They do not prove device support, real CDN behaviour or navigation safety.
+
+Obtain the publisher's **raw 32-byte Ed25519 public key** and confirm its fingerprint independently before provisioning a read-only file. Do not fetch this key from the channel. There is no production key in this package. Keep the first trusted channel and key across upgrades. A fresh installation without history cannot detect replay of an older valid release until a newer watermark has been recorded. Key rotation requires a separately authenticated package transition. Never clear the stored watermark to work around a failed update.
+
+## Seed and check
+
+The examples assume three locally selected environment variables. `CACHE` is a dedicated new directory, `PUBKEY` is the pinned public key file and `PACK` is a **read-only public map-only** source containing `pack/` and `web/atlas/`. An optional `FEED` is an existing trusted regional build with `inventory.json` and `objects/`. Do not point the managed cache at an existing installation. Choose one seed command, then check.
+
+```sh
+updater() {
+    .venv/bin/python client/update.py --root "$CACHE" --public-key "$PUBKEY" "$@"
+}
+updater --seed-install "$PACK" --inventory baseline-inventory.json
+# Alternative if the corresponding regional objects are available
+updater --seed "$FEED"
+# Allow a maximum of 10 MiB of metadata and payload response bodies this check
+updater --metered-bytes 10485760
+```
+
+Seeding is local. The pack option accepts a matching plain inventory and regenerates the old objects in temporary storage using the original partition and gzip rules. A mismatched date, layout, gzip version or hash fails the seed. The alternative imports prebuilt objects after checking compressed and raw bytes. In either case every reused object is checked against the signed target before assembly. No private application files are part of the inventory. No seed is required when a prior compatible client cache is available.
+
+Call on a suitable connectivity event. The client checks at most hourly after success. Failures back off from two minutes to six hours. Each resource gets one network attempt per invocation. `--force-check` bypasses the time delay only. A metered budget of zero forbids network requests. The budget counts response-body bytes read by this process per invocation, including incomplete objects, excluding TLS, redirects, protocol overhead and data buffered by lower layers. A metered host should also enforce a network cap where carrier billing matters.
+
+JSON output reports observed metadata and payload bytes, the target digest, skipped components and exact remaining payload bytes when a plan is available. A fresh or large transfer stops before downloading any map objects when all are missing, more than 25% of compressed bytes are missing or the remainder exceeds 64 MiB. First check the local seed and investigate unexpected changes. Only after explicit approval for the stated reason and byte count may an operator supply `--force-check --approve MANIFEST_SHA256:BYTES` using the reported digest and remaining bytes. Never automate this approval. A change in the digest or remaining amount requires a new decision while the limit applies.
+
+## Trust and local storage
+
+- The fixed channel is `https://github.com/Gayb0iiiii/wa-maps-data/releases/latest/download/channel.json`. Both envelopes use standard base64 Ed25519 signatures over the UTF-8 encoded signed object, with sorted keys and no whitespace. See `protocol.py` for the exact canonical JSON form. Mobile implementations must reproduce the publisher's number rendering, Unicode and escaping rules. Duplicate keys are rejected. Check the complete manifest envelope against the signed length and SHA-256 before parsing it. Sequence numbers must increase or repeat an identical signed channel.
+- The schema is `wa-regions-v1` with Valhalla 3.9.3. The complete manifest defines deletions. The client only accepts the regional, atlas and tile paths supported by this layout. Only immutable release URLs in the specified repository are valid source URLs. HTTPS redirects are limited to that release path and GitHub's designated asset hosts. The HTTP client supplies no credentials.
+- Resume uses a locally recorded SHA-256 prefix receipt. It detects local changes. A prefix remains untrusted until the complete compressed and raw hashes match the signed metadata. A resume request requires 206 with the exact remaining range and size. A 200 response is closed unread. Objects are individual gzip files. No statewide archive or downloaded executable is used.
+- The client preflights free disk for the missing bytes, three times the target raw size and a 64 MiB reserve. Assembly always starts in a fresh directory. The SQLite integrity check, feature index counts, Albany search and atlas coverage must pass before staging is sealed. Navigation and map-specific QA remain publisher and reader responsibilities. Readers use `current/pack`, `current/web/atlas` and the signed `current/manifest.json` together. Read attribution and source dates from that generation even when offline. Missing or expired closure information means unknown. The cache inventory is a build input and never indicates activation.
+- A local lock serialises all operations. The active generation and older generations remain available across outages and failed attempts. This version deliberately retains old generations, manifests and compressed objects. Monitor free space and plan maintenance for long-running deployments. Host storage must protect the pin, sequence watermark and seals from modification. A privileged local attacker is outside this threat model.
+
+## Reader interlock
+
+No reader adapter is installed by this package. A trusted local supervisor on a protected Unix socket must own all map readers, navigation and recording admission, and must block ordinary startup while `transaction.json` exists. The adapter must confirm that it supports the configured graph engine version. Never simulate idle status on a live system.
+
+Use `updater --offline` to check a cached signed generation without network access. Passing `--supervisor "$SOCKET"` additionally permits the following transaction. The client sends one compact JSON line per step on the same connection, each with `op` and `generation`. A generation is the manifest SHA-256 or null when returning to the unmanaged baseline. Each response is one JSON line under 4096 bytes, within 60 seconds.
+
+1. On `hold`, atomically reject new activity, verify idle, stop readers and hold that lock. Only then return `{"held":true,"idle":true,"navigation":false,"recording":false}`. Otherwise decline without affecting the running pack. The client writes a durable recovery journal before replacing the single `current` symlink.
+2. On `reload`, reopen **both** pack and atlas for the indicated generation in maintenance mode. Invalidate every SQLite handle, routing actor and cached map asset. On `health`, confirm the actual reader generation, SQLite search, known route and atlas load. For both commands return `{"ok":true,"generation":"<digest>"}` only when verified. For a null generation restore the original reader configuration and respond with JSON null for the generation.
+3. A failed reload or health check restores the previous pointer and repeats reload and health there. If rollback cannot be confirmed, keep normal startup inhibited. Once the journal has been durably removed, `finish` authorises normal activity and expects `{"ok":true}`. Loss of that final acknowledgement requires checking the supervisor state before resuming.
+4. On disconnect with a journal present, stay in maintenance mode. Before starting readers, run `updater --recover --supervisor "$SOCKET"` to recover the prior generation offline. The supervisor must accept a recovery hold and health-check the restored generation. If communication fails with no journal, reconcile the durable current pointer under the same idle lock before starting readers.
+
+No command here changes the existing app, device settings, personal records or live services. Integration, target ARM64 testing and actual anonymous download checks remain separate steps.
+
+Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI). See the accompanying LICENSE and NOTICE. Keep source attribution and licence information available with the maps.

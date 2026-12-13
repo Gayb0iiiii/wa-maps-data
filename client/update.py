@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""Separate WA map updater. No scheduler, service installer or device access."""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import sys
+import tempfile
+import time
+
+from activation import Supervisor, activate, current
+from protocol import (CHANNEL, HTTP, MIB, Refused, atomic, canonical, channel, check_common,
+                      check_files, fsync_dir, manifest, parse, require, sha, verify_object)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data-tools"))
+from regions import build
+from restore import restore
+
+
+def disk(root, n):
+    require(shutil.disk_usage(root).free >= n + 64*MIB, "low disk space")
+
+
+def limited(path, maximum):
+    require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= maximum,
+            "bad local file")
+    return path.read_bytes()
+
+
+@contextlib.contextmanager
+def locked(root, key):
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(not root.is_symlink() and root.stat().st_uid == os.getuid()
+            and not root.stat().st_mode & 0o077, "use a private 0700 directory")
+    require(len(key) == 32, "expected a raw 32-byte key")
+    pin = root / "pinned"
+    if not pin.exists():
+        require(not any(root.iterdir()), "refusing to use unmanaged directory")
+        # Exclusive creation prevents racing a different pin on first use.
+        with pin.open("xb") as f:
+            f.write(key)
+            f.flush()
+            os.fsync(f.fileno())
+        fsync_dir(root)
+    require(limited(pin, 32) == key, "signing key changed")
+    with (root / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for sub in ("objects", "generations", "manifests"):
+            path = root / sub
+            require(not path.is_symlink(), "unexpected cache symlink")
+            path.mkdir(exist_ok=True, mode=0o700)
+        yield
+
+
+def prefix(path, entry):
+    part = path.with_suffix(".part")
+    note = path.with_suffix(".prefix")
+    if part.exists() and note.exists() and not (part.is_symlink() or note.is_symlink()):
+        if 0 < part.stat().st_size <= entry["size"] and note.stat().st_size <= 256:
+            try:
+                receipt = parse(note.read_bytes())
+                n = receipt["size"]
+                if type(n) is int and 0 < n <= part.stat().st_size and n < entry["size"]:
+                    with part.open("r+b") as fp:
+                        if sha(fp.read(n)) == receipt["sha256"]:
+                            fp.truncate(n)
+                            return n
+            except (ValueError, KeyError, TypeError):
+                pass
+    part.unlink(missing_ok=True)
+    note.unlink(missing_ok=True)
+    return 0
+
+
+def acquire(path, o, offset, http):
+    part, note = path.with_suffix(".part"), path.with_suffix(".prefix")
+    digest = hashlib.sha256(part.read_bytes() if offset else b"")
+    saved = offset
+    try:
+        with part.open("ab" if offset else "xb") as output:
+            def checkpoint():
+                nonlocal saved
+                output.flush()
+                os.fsync(output.fileno())
+                saved = output.tell()
+                atomic(note, canonical({"size": saved, "sha256": digest.hexdigest()}))
+
+            def write(chunk):
+                output.write(chunk)
+                digest.update(chunk)
+                if output.tell()-saved >= 256*1024 and output.tell() < o["size"]:
+                    checkpoint()
+
+            try:
+                http.transfer(o["url"], write, o["size"], offset, "payload")
+            except BaseException:
+                if saved < output.tell() < o["size"]:
+                    checkpoint()
+                raise
+            output.flush()
+            os.fsync(output.fileno())
+        verify_object(part, o)
+        part.replace(path)
+        fsync_dir(path.parent)
+    except BaseException:
+        if part.exists() and not 0 < part.stat().st_size < o["size"]:
+            part.unlink(missing_ok=True)
+        raise
+    note.unlink(missing_ok=True)
+
+
+def seed(root, source, inventory=None):
+    """Read a compatible feed cache or an explicitly selected pack and inventory."""
+    old = parse(limited(inventory or source / "inventory.json", 8*MIB))
+    check_common(old)
+    check_files(old["files"])
+    objects = {x["sha256"]: x for x in old["files"].values()}
+    disk(root, sum(x["size"] for x in objects.values()) * 2)
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        if inventory:
+            # Expose only map inputs to the regional builder, never scan the app directory.
+            view = Path(tmp) / "input"
+            names = ["pack/date", "pack/map.db"] + [
+                ("pack/" if k.startswith("tiles/") else "web/") + k
+                for k in old["files"] if k.startswith(("tiles/", "atlas/"))]
+            for k in names:
+                src = (source / k).resolve(strict=True)
+                require(src.is_relative_to(source.resolve()) and src.is_file(),
+                        "invalid seed input")
+                file = view / k
+                file.parent.mkdir(exist_ok=True, parents=True)
+                file.symlink_to(src)
+            require((view / "pack/date").read_text().strip() == old["osm"], "wrong seed date")
+            source = Path(tmp) / "output"
+            with contextlib.redirect_stdout(io.StringIO()):
+                build(view, source)
+            made = parse((source / "inventory.json").read_bytes())
+            require(set(old["files"]) == set(made["files"]), "different seed coverage")
+            for name, row in made["files"].items():
+                require(all(row[k] == old["files"][name][k] for k in row),
+                        "seed hash mismatch, check inventory and gzip version")
+        require(not (source / "objects").is_symlink(), "invalid seed cache")
+        for digest, o in objects.items():
+            f = source / "objects" / (digest + ".gz")
+            verify_object(f, o)
+            target = root / "objects" / f.name
+            if target.exists():
+                try:
+                    verify_object(target, o)
+                    continue
+                except (Refused, OSError, EOFError):
+                    pass
+            atomic(target, f.read_bytes())
+            verify_object(target, o)
+    return len(objects)
+
+
+def resolve(root, key, http, offline=False):
+    mark = root / "channel.json"
+    previous = channel(limited(mark, 65536), key) if mark.exists() else None
+    if offline:
+        require(previous, "missing cached channel")
+        c = previous
+    else:
+        data = http.fetch(CHANNEL)
+        c = channel(data, key)
+        if previous:
+            require(c["sequence"] > previous["sequence"] or canonical(c) == canonical(previous),
+                    "rollback or same-sequence change")
+            require(c["osm"] >= previous["osm"], "OSM watermark rollback")
+        atomic(mark, data)
+    local = root / "manifests" / (c["manifest_sha256"] + ".json")
+    if local.exists() and local.stat().st_size == c["manifest_size"]:
+        data = limited(local, 8*MIB)
+        if sha(data) == c["manifest_sha256"]:
+            return c, manifest(data, c, key)
+    require(not offline, "manifest not cached or corrupt")
+    data = http.fetch(c["manifest_url"], c["manifest_size"])
+    result = manifest(data, c, key)
+    atomic(local, data)
+    return c, result
+
+
+def seal(folder, flush=False):
+    result = hashlib.sha256()
+    for f in sorted(folder.rglob("*")):
+        require(not f.is_symlink(), "unexpected stage link")
+        if f.is_dir():
+            if flush:
+                fsync_dir(f)
+            continue
+        with f.open("rb") as stream:
+            result.update(canonical([str(f.relative_to(folder)), hashlib.file_digest(
+                stream, "sha256").hexdigest()]))
+            if flush:
+                os.fsync(stream.fileno())
+    if flush:
+        fsync_dir(folder)
+    return result.hexdigest().encode()
+
+
+def stage(root, d, digest):
+    dest = root / "generations" / digest
+    receipt = dest.with_suffix(".seal")
+    require(not dest.is_symlink(), "invalid generation")
+    if dest.exists():
+        require(limited(receipt, 64) == seal(dest), "staged generation has changed")
+        return
+    atomic(root / "inventory.json", canonical(d))
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        folder = Path(tmp) / "candidate"
+        restore(root, folder)
+        signed = limited(root / "manifests" / (digest + ".json"), 8*MIB)
+        require(sha(signed) == digest, "manifest changed during assembly")
+        atomic(folder / "manifest.json", signed)
+        dbpath = folder / "pack/map.db"
+        with contextlib.closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)) as db:
+            require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "bad SQLite")
+            require(db.execute("select count(*) from features").fetchone()[0] ==
+                    db.execute("select count(*) from boxes").fetchone()[0] > 0, "bad features")
+            require(db.execute("select 1 from search where search match 'Albany' limit 1").fetchone(),
+                    "missing Albany")
+        atlas = folder / "web/atlas"
+        data = parse((atlas / "index.json").read_bytes())
+        require(data["tiles"] and {k + ".json" for k in data["tiles"]} ==
+                {p.name for p in atlas.glob("*-*.json")}, "incomplete atlas")
+        for name in atlas.glob("*.json"):
+            parse(name.read_bytes())
+        atomic(receipt, seal(folder, flush=True))
+        folder.rename(dest)
+        fsync_dir(dest.parent)
+
+
+def run(root, key, http, report, approval=None, supervisor=None, offline=False):
+    require(not (root / "transaction.json").exists(), "recovery required")
+    c, d = resolve(root, key, http, offline)
+    digest = c["manifest_sha256"]
+    report.update(sequence=c["sequence"], manifest=digest)
+    dest = root / "generations" / digest
+    if current(root) == digest:
+        if offline:
+            stage(root, d, digest)
+        report.update(status="already active", payload_required=0, skipped_files=len(d["files"]))
+        return
+    if not dest.exists():
+        require(not offline, "no complete staged generation")
+        unique = {o["sha256"]: o for o in d["files"].values()}
+        missing = []
+        for code, entry in unique.items():
+            path = root / "objects" / (code + ".gz")
+            if path.exists():
+                try:
+                    verify_object(path, entry)
+                    continue
+                except (Refused, OSError, EOFError):
+                    path.unlink()
+            missing.append((path, entry, prefix(path, entry)))
+        size = sum(o["size"] - offset for _, o, offset in missing)
+        whole = sum(o["size"] for o in unique.values())
+        report.update(payload_required=size, skipped_files=len(d["files"])-len(missing),
+                      missing_objects=len(missing), total_compressed=whole)
+        # Only explicit consent bound to this manifest and remaining body bytes can override.
+        if size and (size*4 > whole or size > 64*MIB or len(missing) == len(unique)):
+            report["approval_required"] = f"{digest}:{size}"
+            report["reason"] = ("no compatible cache" if len(missing) == len(unique)
+                                else "more than 25 percent or 64 MiB missing")
+            require(approval == report["approval_required"], "large transfer needs explicit approval")
+        http.allow(size)
+        disk(root, size + 3*sum(o["raw_size"] for o in d["files"].values()))
+        for path, entry, offset in missing:
+            acquire(path, entry, offset, http)
+    else:
+        report.update(payload_required=0, skipped_files=len(d["files"]))
+    stage(root, d, digest)
+    report["status"] = activate(root, digest, supervisor) if supervisor else "staged"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--public-key", required=True, type=Path)
+    parser.add_argument("--supervisor", type=Path)
+    parser.add_argument("--metered-bytes", type=int)
+    parser.add_argument("--approve", help="explicit MANIFEST_SHA256:BYTES consent")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--seed", type=Path)
+    modes.add_argument("--seed-install", type=Path)
+    modes.add_argument("--offline", action="store_true", help="verify or activate staged data")
+    modes.add_argument("--recover", action="store_true")
+    parser.add_argument("--inventory", type=Path)
+    parser.add_argument("--force-check", action="store_true", help="bypass time delay only")
+    args = parser.parse_args()
+    os.umask(0o077)
+    root = args.root.absolute()
+    http = HTTP(args.metered_bytes)
+    report = {"body_bytes": http.received}
+    try:
+        key = limited(args.public_key, 32)
+        supervisor = Supervisor(args.supervisor) if args.supervisor else None
+        with locked(root, key):
+            if args.recover:
+                require(supervisor, "recovery requires reader supervision")
+                report["status"] = activate(root, None, supervisor, recover=True)
+            elif args.seed or args.seed_install:
+                require(bool(args.seed_install) == bool(args.inventory),
+                        "specify --inventory only with --seed-install")
+                report["seeded_objects"] = seed(root, args.seed or args.seed_install, args.inventory)
+            elif args.offline:
+                run(root, key, http, report, supervisor=supervisor, offline=True)
+            else:
+                delay = root / "backoff.json"
+                last = parse(limited(delay, 1024)) if delay.exists() else {"after": 0, "fails": 0}
+                if time.time() < last["after"] and not args.force_check:
+                    report.update(status="deferred", retry_epoch=last["after"])
+                else:
+                    try:
+                        run(root, key, http, report, args.approve, supervisor)
+                    except Exception:
+                        fails = min(last["fails"]+1, 8)
+                        atomic(delay, canonical({"after": int(time.time()) +
+                                                 min(21600, 60*2**fails), "fails": fails}))
+                        raise
+                    atomic(delay, canonical({"after": int(time.time())+3600, "fails": 0}))
+    except Exception as exc:
+        # Do not print redirected URLs, request headers, local paths or downloaded text.
+        report["error"] = str(exc) if isinstance(exc, Refused) else type(exc).__name__
+        print(json.dumps(report, sort_keys=True))
+        return 1
+    print(json.dumps(report, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

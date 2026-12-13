@@ -1,0 +1,368 @@
+"""Synthetic protocol/integration tests. No devices, web or persistent signing keys."""
+import base64
+from contextlib import nullcontext
+import gzip
+import io
+import os
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from activation import Supervisor, activate, current, switch
+from protocol import ASSET, CHANNEL, HTTP, Refused, atomic, canonical, channel, manifest, parse, sha
+from update import locked, run, seed
+
+
+class Response(io.BytesIO):
+    pass
+
+
+class Origin:
+    def __init__(self):
+        self.urls = {}
+        self.requests = []
+        self.cut = None
+        self.ignore_range = False
+        self.last = None
+
+    def open(self, req, timeout):
+        url = req.full_url
+        offset = int(req.headers.get("Range", "bytes=0-")[6:-1])
+        self.requests.append((url, offset))
+        body = self.urls[url]
+        start = 0 if self.ignore_range else offset
+        out = body[start:]
+        if url == self.cut:
+            out = out[:len(out)//2]
+        r = self.last = Response(out)
+        r.status = 206 if start else 200
+        r.headers = {"Content-Length": str(len(body)-start)}
+        if start:
+            r.headers["Content-Range"] = f"bytes {start}-{len(body)-1}/{len(body)}"
+        return r
+
+
+class Reader:
+    def __init__(self, busy=None, bad=None):
+        self.busy, self.bad = busy, bad
+        self.calls = []
+
+    def __call__(self, op, generation):
+        self.calls.append((op, generation))
+        if op == "hold":
+            return {"held": True, "idle": True, "navigation": self.busy == "nav",
+                    "recording": self.busy == "rec"}
+        return {"ok": op != "health" or self.bad != generation, "generation": generation}
+
+
+def fixture():
+    return {
+        "features/35-117.jsonl": canonical([12,"road","Test","", "[[-35,117]]",
+                                          117.0,117.0,-35.0,-35.0])+b"\n",
+        "search/35-117.jsonl": canonical(["Albany",-35.0,117.0,1])+b"\n",
+        "overview/35-117.jsonl": canonical([8,"road","Test","", "[[-35,117]]",
+                                           117.0,117.0,-35.0,-35.0])+b"\n",
+        "land/35-117.jsonl": canonical([117.0,117.0,-35.0,-35.0,"Zg=="])+b"\n",
+        "tiles/0/001/243.gph": b"test0",
+        "tiles/1/019/736.gph": b"test1",
+        "tiles/2/000/316/545.gph": bytes(range(256))*500,
+        "tiles/2/000/316/546.gph": b"test3",
+        "atlas/index.json": canonical({"tiles":{"35-117":[-35,117,-35,117]},"groups":[]}),
+        "atlas/overview.json": b"{}",
+        "atlas/35-117.json": b"[]",
+    }
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "client"
+        self.private = Ed25519PrivateKey.generate()
+        self.key = self.private.public_key().public_bytes_raw()
+        self.enterContext(locked(self.root, self.key))
+        self.origin = Origin()
+        self.components = fixture()
+        self.edit = "features/35-117.jsonl"
+        self.repo = {}
+        self.publish(1)
+
+    def sign(self, body):
+        sig = base64.b64encode(self.private.sign(canonical(body))).decode()
+        return canonical({"signed": body, "signature":sig})
+
+    def publish(self, seq, mutate=None):
+        common = {"sequence": seq, "schema":"wa-regions-v1", "osm":"2026-12-12",
+                  "sources":{"osm":"2026-12-12"}, "valhalla":"3.9.3"}
+        self.files = {}
+        for name, raw in self.components.items():
+            gz = gzip.compress(raw, compresslevel=5, mtime=0)
+            digest = sha(gz)
+            url = self.repo.setdefault(digest, f"{ASSET}{seq}-2/{digest}.gz")
+            self.origin.urls[url] = gz
+            self.files[name] = {"sha256":digest, "raw_sha256":sha(raw),
+                                "size":len(gz), "raw_size":len(raw), "url":url,
+                                "bounds":[117,-35,118,-34]}
+        if mutate:
+            mutate(self.files)
+        self.mdata = self.sign(dict(common, files=self.files))
+        self.digest = sha(self.mdata)
+        self.murl = f"{ASSET}{seq}/manifest.json"
+        self.origin.urls[self.murl] = self.mdata
+        self.origin.urls[CHANNEL] = self.sign(dict(common, manifest_url=self.murl,
+            manifest_size=len(self.mdata), manifest_sha256=self.digest))
+
+    def check(self, approved=False, reader=None, budget=None, offline=False):
+        self.report = {}
+        self.http = HTTP(budget)
+        self.http.opener = self.origin
+        approval = f"{self.digest}:" + str(sum(o["size"] for o in self.files.values()))
+        run(self.root, self.key, self.http, self.report,
+            approval if approved else None, nullcontext(reader) if reader else None, offline)
+
+    def test_seeding_and_two_way_inventory(self):
+        target = self.root / "generations" / self.digest
+        self.check(approved=True)
+        self.assertEqual(self.report["status"], "staged")
+        for n in ("local-feed", "pack"):
+            dest = self.root.parent / n
+            with locked(dest, self.key):
+                if n == "pack":
+                    count = seed(dest, target, self.root / "inventory.json")
+                else:
+                    count = seed(dest, self.root)
+                self.assertEqual(count, len(self.files))
+                self.http = HTTP()
+                self.http.opener = self.origin
+                run(dest, self.key, self.http, {})
+                self.assertEqual(self.http.received["payload"], 0)
+
+    def test_first_download_metered_and_zero_change(self):
+        with self.assertRaisesRegex(Refused, "approval"):
+            self.check()
+        self.assertEqual(self.http.received["payload"], 0)
+        self.assertEqual(self.http.received["metadata"], len(self.mdata)+len(self.origin.urls[CHANNEL]))
+        with self.assertRaisesRegex(Refused, "metered"):
+            self.check(True, budget=len(self.origin.urls[CHANNEL])+1)
+        self.assertEqual(self.http.received["payload"], 0)
+        self.check(True, Reader())
+        self.assertEqual(self.http.received["payload"],sum(o["size"] for o in self.files.values()))
+        self.assertEqual(current(self.root), self.digest)
+        self.check()
+        self.assertEqual(self.http.received, {"payload":0,"metadata":len(self.origin.urls[CHANNEL])})
+        self.assertEqual(self.report["skipped_files"], len(self.files))
+
+    def test_albany_skipped_deletion_and_border(self):
+        self.check(True, Reader())
+        old = self.digest
+        self.components[self.edit] = self.components[self.edit].replace(b"Test",b"Albany")
+        self.publish(2)
+        self.check()
+        self.assertEqual(self.report["missing_objects"], 1)
+        self.assertEqual(self.http.received["payload"], self.files[self.edit]["size"])
+        self.components[self.edit] = fixture()[self.edit]
+        self.publish(3)
+        del self.components["tiles/2/000/316/546.gph"]
+        self.publish(4)
+        self.check(reader=Reader())
+        self.assertEqual(self.http.received["payload"],0)
+        self.assertFalse((self.root/"current/pack/tiles/2/000/316/546.gph").exists())
+        self.assertTrue((self.root/"generations"/old/"pack/tiles/2/000/316/546.gph").is_file())
+        self.components["features/35-118.jsonl"] = self.components[self.edit].replace(b"117",b"118")
+        self.components[self.edit] = self.components[self.edit].replace(b"Test",b"Border")
+        self.publish(5)
+        self.check()
+        self.assertEqual(self.report["missing_objects"], 2)
+
+    def test_resume_refuses_full_range_and_detects_local_corruption(self):
+        self.check(True, Reader())
+        self.components[self.edit] = self.components[self.edit].replace(b"Test",b"Delta")
+        self.publish(2)
+        o = self.files[self.edit]
+        self.origin.cut = o["url"]
+        with self.assertRaises(EOFError):
+            self.check()
+        cap = self.http.received["payload"]
+        self.assertEqual(cap, o["size"]//2)
+        self.origin.cut = None
+        self.origin.ignore_range = True
+        with self.assertRaisesRegex(Refused, "Range"):
+            self.check()
+        self.assertEqual(self.http.received["payload"],0)
+        self.origin.ignore_range = False
+        self.check()
+        self.assertEqual(self.origin.requests[-1],(o["url"],cap))
+        self.assertEqual(cap+self.http.received["payload"],o["size"])
+        self.components[self.edit] = self.components[self.edit].replace(b"Delta",b"Delta2")
+        self.publish(3)
+        o = self.files[self.edit]
+        self.origin.cut = o["url"]
+        with self.assertRaises(EOFError):
+            self.check()
+        self.origin.cut = None
+        (self.root/"objects"/(o["sha256"]+".part")).write_bytes(b"bad")
+        self.check()
+        self.assertEqual(self.origin.requests[-1],(o["url"],0))
+
+    def test_network_outage_busy_health_rollback_and_offline(self):
+        self.check(True, Reader())
+        old = self.digest
+        self.components[self.edit] = self.components[self.edit].replace(b"Test",b"Delta")
+        self.publish(2)
+        for busy in ("nav","rec"):
+            with self.assertRaisesRegex(Refused, "busy"):
+                self.check(reader=Reader(busy=busy))
+            self.assertEqual(current(self.root), old)
+        peer = Reader(bad=self.digest)
+        with self.assertRaisesRegex(Refused, "health"):
+            self.check(reader=peer)
+        self.assertEqual(current(self.root), old)
+        self.assertEqual(peer.calls[-3:], [("reload", old), ("health", old), ("finish", old)])
+        with patch.object(self.origin, "open", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                self.check()
+            self.assertEqual(current(self.root), old)
+            self.check(reader=Reader(), offline=True)
+        self.assertEqual(current(self.root), self.digest)
+
+    def test_power_loss_recovery(self):
+        self.check(True, Reader())
+        old = self.digest
+        del self.components["tiles/2/000/316/546.gph"]
+        self.publish(2)
+        self.check()
+        atomic(self.root/"transaction.json", canonical({"previous":old,"candidate":self.digest}))
+        switch(self.root, self.digest)
+        with self.assertRaisesRegex(Refused,"recovery"):
+            self.check()
+        self.assertEqual(activate(self.root,None,nullcontext(Reader()),True),"recovered")
+        self.assertEqual(current(self.root), old)
+
+    def test_mock_supervisor_wire(self):
+        self.check(True)
+        link = self.root.parent / "mock.sock"
+        peer = Reader()
+        class FakeSocket:
+            def settimeout(self, seconds):
+                pass
+            def connect(self, path):
+                pass
+            def makefile(self, mode):
+                return self
+            def sendall(self, line):
+                req = parse(line)
+                self.reply = canonical(peer(req["op"], req["generation"])) + b"\n"
+            def readline(self, maxlen):
+                return self.reply[:maxlen]
+            def close(self):
+                pass
+        prior = os.stat
+        def file_info(path, **kwargs):
+            if path == link:
+                return os.stat_result([stat.S_IFSOCK|0o600,0,0,0,os.getuid(),0,0,0,0,0])
+            return prior(path, **kwargs)
+        with patch("activation.socket.socket",return_value=FakeSocket()), patch(
+                "activation.os.stat",side_effect=file_info):
+            run(self.root,self.key,self.http,{},supervisor=Supervisor(link),offline=True)
+        self.assertEqual([op for op,_ in peer.calls],["hold","reload","health","finish"])
+        self.assertEqual((self.root/"current/manifest.json").read_bytes(),self.mdata)
+        self.assertEqual(current(self.root),self.digest)
+
+    def test_redirect_and_zero_meter(self):
+        with self.assertRaisesRegex(Refused,"metered"):
+            self.check(budget=0)
+        self.assertFalse(self.origin.requests)
+        for url in ["http://github.com/", "https://other.invalid/", "https://github.com/foreign"]:
+            r = Response(b"unread")
+            r.status = 302
+            r.headers = {"Location":url}
+            with patch.object(self.origin,"open",return_value=r):
+                with self.assertRaisesRegex(Refused,"unsafe redirect"):
+                    self.check()
+            self.assertEqual(self.http.received["metadata"],0)
+        r = Response(b"unread")
+        r.status = 302
+        r.headers = {"Location":"https://release-assets.githubusercontent.com/path"}
+        ok = Response(b"abc")
+        ok.status = 206
+        ok.headers = {"Content-Length":"3","Content-Range":"bytes 2-4/5"}
+        h = HTTP()
+        destination = io.BytesIO()
+        with patch.object(h.opener,"open",side_effect=[r,ok]) as fake:
+            h.transfer(self.files[self.edit]["url"],destination.write,5,2,"payload")
+        self.assertEqual(destination.getvalue(),b"abc")
+        self.assertEqual(fake.call_args[0][0].headers["Range"],"bytes=2-")
+
+    def test_bad_metadata(self):
+        bogus = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+        with self.assertRaises(InvalidSignature):
+            channel(self.origin.urls[CHANNEL],bogus)
+        c = channel(self.origin.urls[CHANNEL],self.key)
+        with self.assertRaisesRegex(Refused, "manifest"):
+            manifest(self.mdata+b" ", c, self.key)
+        wrapped = parse(self.mdata)
+        wrapped["signed"]["files"][self.edit]["raw_size"] += 1
+        changed = canonical(wrapped)
+        c.update(manifest_size=len(changed), manifest_sha256=sha(changed))
+        with self.assertRaises(InvalidSignature):
+            manifest(changed,c,self.key)
+        for field,value in [("valhalla","3.9.4"), ("schema","wa-regions-v2"), ("sequence",True)]:
+            with self.assertRaises(Refused):
+                channel(self.sign(dict(c,**{field:value})),self.key)
+        for i, mutate in enumerate([
+                lambda f:f.update({"../bad": f[self.edit]}),
+                lambda f:f[self.edit].update(url="https://example.com/obj"),
+                lambda f:f[self.edit].update(size=-1),
+                lambda f:f.pop("atlas/index.json"),
+                lambda f:f[self.edit].update(bounds=[118,-35,117,-34])],1):
+            self.publish(i,mutate)
+            with self.assertRaises(Refused):
+                self.check(True)
+            self.assertEqual(self.http.received["payload"],0)
+
+    def test_low_disk_corruption_and_downgrade(self):
+        with patch("update.disk", side_effect=Refused("low disk")):
+            with self.assertRaisesRegex(Refused,"low disk"):
+                self.check(True)
+            self.assertEqual(self.http.received["payload"],0)
+        self.check(True, Reader())
+        old = self.digest
+        self.components[self.edit] = self.components[self.edit].replace(b"Test",b"Delta")
+        self.publish(3)
+        url = self.files[self.edit]["url"]
+        self.origin.urls[url] = b"!"*self.files[self.edit]["size"]
+        with self.assertRaisesRegex(Refused, "SHA-256"):
+            self.check()
+        self.assertEqual(current(self.root),old)
+        self.publish(3, lambda f:f[self.edit].update(raw_sha256="a"*64))
+        with self.assertRaisesRegex(Refused, "same-sequence"):
+            self.check()
+        self.publish(2)
+        with self.assertRaisesRegex(Refused, "rollback"):
+            self.check()
+        self.publish(4,lambda f:f[self.edit].update(raw_sha256="a"*64))
+        with self.assertRaisesRegex(Refused,"decompressed"):
+            self.check()
+        self.assertEqual(current(self.root),old)
+
+    def test_pin_lock_and_changed_stage(self):
+        with self.assertRaises(BlockingIOError):
+            with locked(self.root,self.key):
+                pass
+        with self.assertRaisesRegex(Refused,"key changed"):
+            with locked(self.root,os.urandom(32)):
+                pass
+        self.check(True)
+        (self.root/"generations"/self.digest/"pack/date").write_text("bad date")
+        with self.assertRaisesRegex(Refused,"staged generation"):
+            self.check(reader=Reader(),offline=True)
+        self.assertIsNone(current(self.root))
+
+
+if __name__ == "__main__":
+    unittest.main()
