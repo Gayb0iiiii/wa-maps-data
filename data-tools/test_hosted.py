@@ -47,6 +47,11 @@ class HostedTests(unittest.TestCase):
             inv['files'][k] = dict(raw_sha256=sha(raw),raw_size=len(raw),sha256=sha(data),
                                    size=len(data),bounds=[117,-36,118,-35])
         sources=dict(osm=dict(timestamp=inv['osm']+'T00:00:00Z',sequence=1,sha256='a'*64),ga={})
+        # Exercise the pinned timezone provenance when the timed writer is
+        # present. Keep this rehearsal usable on the pre-migration branch.
+        if Path(__file__).with_name('timezones.py').is_file():
+            from timezones import SOURCE
+            sources['timezones'] = dict(SOURCE)
         self.body = manifest.plan(inv,{'files':{}},manifest.watermarks(dict(sources=sources)),COMMIT,feed,self.folder)
         self.old = dict(files=dict(inv['files']),osm=inv['osm'])
         tiles=[k for k in paths if k.startswith('tiles/')]
