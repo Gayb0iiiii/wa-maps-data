@@ -5,8 +5,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import subprocess
 import tempfile
+import time
+import change_plan
+import object_delta
 import zipfile
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -56,6 +60,8 @@ def validate(folder, body, commit, seq):
     require(sha((folder/'audit.json').read_bytes()) == body['audit_sha256'], 'audit changed')
     report = parse((folder/'audit.json').read_bytes())
     require(report['reasons'] == [] and (report['changed'] or report['removed']), 'held candidate')
+    require(canonical(manifest.watermarks(report)) == canonical(body['sources'])
+            and body['osm'] == report['sources']['osm']['timestamp'][:10], 'audit source mismatch')
     prev = body['previous_channel_sha256']
     require((seq == 1 and prev is None) or (seq > 1 and protocol.HASH.fullmatch(prev or '')), 'predecessor')
     if any(k.startswith('tiles/') for k in report['changed'] + report['removed']):
@@ -73,8 +79,23 @@ def validate(folder, body, commit, seq):
                        if row['url'].startswith(f'{protocol.ASSET}{seq}-')}))
 
 
+def receipt_bytes(seq, commit, channel_hash, checkpoint_hash):
+    return canonical(dict(sequence=seq,commit=commit,channel_sha256=channel_hash,
+                          checkpoint_sha256=checkpoint_hash,release=publish.WEB+f'tag/wa-{seq}-channel'))
+
+
+def recovery_record(pending, seq, commit, digest):
+    require(sha(pending.read_bytes())==digest, 'pending changed')
+    with zipfile.ZipFile(pending) as z:
+        channel_hash = sha(z.read('channel.json'))
+    return canonical(dict(sequence=seq, commit=commit, pending=digest,
+                          receipt=sha(receipt_bytes(seq,commit,channel_hash,digest))))
+
+
 def require_receipt(path, seq, previous):
-    receipt = parse(publish.read(path,4096))
+    data = publish.read(path,4096)
+    require(sha(data)==os.environ.get('WA_PRIOR_RECEIPT'), 'unapproved prior receipt')
+    receipt = parse(data)
     require(receipt['sequence'] == seq-1 and receipt['channel_sha256'] == previous
             and protocol.HASH.fullmatch(receipt['checkpoint_sha256']), 'missing confirmed predecessor')
 
@@ -98,7 +119,7 @@ def build(cache, dest, commit, seq, pin):
         require(not computed['reasons'] and all(v == report[k] for k,v in computed.items()), 'plan changed')
         folder = work/'candidate'
         donors = cache/('starter' if seq == 1 else f'sequence-{seq-1}')
-        body = manifest.plan(inv, old, runner.watermarks(report), commit, work/'feed', folder,
+        body = manifest.plan(inv, old, manifest.watermarks(report), commit, work/'feed', folder,
                              donors=donors, expected_deltas=report['delta_projection'])
         for row in body['files'].values():
             name = row['sha256']+'.gz'
@@ -113,25 +134,83 @@ def build(cache, dest, commit, seq, pin):
         return pack(folder, dest, META)
 
 
-def sign(src, dest, expected, commit, seq, pin):
-    # expected comes from the trusted build job output, never from the bucket.
+def recheck(folder, body, old, previous, donors):
+    """Use the independently retrieved baseline, never the builder's choice of changed paths."""
+    report = parse((folder/'audit.json').read_bytes())
+    require(previous == body['previous_channel_sha256']
+            and old.get('sequence',0)+1 == body['sequence']
+            and report['baseline_sequence'] == old.get('sequence')
+            and report['baseline_sha256'] == sha(canonical(old))
+            and body['osm'] >= old['osm'], 'wrong signing baseline')
+    if previous is not None:
+        require(body['sources']['osm']['timestamp'] >= old['sources']['osm']['timestamp'], 'source rollback')
+    with tempfile.TemporaryDirectory() as tmp:
+        pack = Path(tmp)
+        for name, row in body['files'].items():
+            if name.startswith('tiles/'):
+                raw = verify_object(folder/'objects'/(row['sha256']+'.gz'),row)
+                if 'semantic_sha256' in row:
+                    require(sha(raw[272:]) == row['semantic_sha256'], 'bad tile body')
+                tile = pack/name
+                tile.parent.mkdir(parents=True,exist_ok=True)
+                tile.write_bytes(raw)
+        computed = change_plan.compare(old,body,pack=pack)
+    require(not computed['reasons'] and (computed['changed'] or computed['removed'])
+            and all(canonical(report[k])==canonical(v) for k,v in computed.items()), 'independent plan mismatch')
+    recipes, stats = object_delta.prepare(old,body,computed,donors,folder)
+    require(recipes == body.get('deltas',{}) and stats == report['delta_projection'],
+            'delta binding mismatch')
+
+
+def signed_files(seq):
+    return SIGNED | {'audit.json'} | ({'initial.json'} if seq==1 else set())
+
+
+def initial_offer(folder,body,key):
+    # Fixed expiry supplied by the protected environment keeps retries byte-identical.
+    until = int(os.environ['WA_INITIAL_UNTIL'])
+    now = int(time.time())
+    require(now < until <= now+7*86400,'initial authorisation must expire within seven days')
+    with tempfile.TemporaryDirectory() as tmp:
+        _, digest, size = publish.database(folder,body,(folder/'manifest.json').read_bytes(),Path(tmp))
+    require(size <= 500_000_000,'initial download over budget')
+    auth = {k:body[k] for k in protocol.COMMON}
+    auth.update(purpose='wa-initial-v1',expires=until,archive_sha256=digest,archive_size=size,
+                channel=base64.b64encode((folder/'channel.json').read_bytes()).decode())
+    (folder/'initial.json').write_bytes(manifest.envelope(auth,key.sign))
+
+
+def isolated():
+    forbidden = ('AWS_', 'BACKUP_', 'R2_', 'RECOVERY_', 'GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_ACTIONS',
+                 'WA_SIGN_SEED', 'WA_PUBLISH_TOKEN', 'WA_CONFIRM_TOKEN', 'WA_REPO_METADATA_TOKEN')
+    require(not any(k.startswith(forbidden) for k in os.environ), 'credential separation')
+
+
+def sign(src, dest, expected, commit, seq, pin, old, previous, seed_stream):
+    isolated()
     require('WA_PUBLISH_TOKEN' not in os.environ and src.stat().st_size <= MAX
-            and sha(src.read_bytes()) == expected, 'untrusted input or upload token')
+            and sha(src.read_bytes()) == expected == os.environ['WA_APPROVED_CANDIDATE'], 'untrusted input or upload token')
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         unpack(src, folder, META)
         body = parse((folder/'target.json').read_bytes())
         validate(folder, body, commit, seq)
-        key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(os.environ.pop('WA_SIGN_SEED'), validate=True))
+        donors = src.parent/'donors'/('starter' if seq==1 else f'sequence-{seq-1}')
+        recheck(folder,body,old,previous,donors)
+        # Inject only after all checks, through a private pipe. No environment seed.
+        with seed_stream as stream:
+            key = Ed25519PrivateKey.from_private_bytes(stream.read(33))
         require(key.public_key().public_bytes_raw() == pin, 'key does not match pin')
         manifest.seal(body, folder, key.sign, pin)
-        return pack(folder, dest, SIGNED | {'audit.json'})
+        if seq == 1:
+            initial_offer(folder,body,key)
+        return pack(folder, dest, signed_files(seq))
 
 
 def resume(src, commit, seq, pin, phase, shard=None):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        unpack(src, folder, SIGNED | {'audit.json'})
+        unpack(src, folder, signed_files(seq))
         pointer = protocol.channel((folder/'channel.json').read_bytes(),pin)
         body = protocol.manifest((folder/'manifest.json').read_bytes(),pointer,pin)
         count = validate(folder, body, commit, seq)
@@ -144,19 +223,22 @@ def resume(src, commit, seq, pin, phase, shard=None):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument('phase',choices=('build','sign','inspect','stage','finish','confirm'))
+    parser.add_argument('phase',choices=('build','baseline','sign','inspect','stage','finish','confirm'))
     parser.add_argument('--shard',type=int)
     args = parser.parse_args()
+    if args.phase == 'sign':
+        isolated()
+    require('WA_SIGN_SEED' not in os.environ, 'environment seed forbidden')
     commit = os.environ['GITHUB_SHA']
     seq = int(os.environ['WA_SEQUENCE'])
     require(os.environ['GITHUB_REF_PROTECTED']=='true' and os.environ['WA_APPROVED_COMMIT']==commit,
             'unapproved or unprotected commit')
     require(os.environ['GITHUB_REPOSITORY'] == publish.REPO and os.environ['GITHUB_REF'] == 'refs/heads/main'
             and os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and 0 < seq < 2**53
-            and subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip() == commit
-            and not subprocess.check_output(['git','status','--porcelain']), 'wrong job or checkout')
-    require(('WA_SIGN_SEED' in os.environ) == (args.phase == 'sign')
-            and ('WA_PUBLISH_TOKEN' in os.environ) == (args.phase in ('stage','finish','confirm')),
+            and subprocess.check_output(['git','rev-parse','HEAD'],stdin=subprocess.DEVNULL,text=True).strip() == commit
+            and not subprocess.check_output(['git','status','--porcelain'],stdin=subprocess.DEVNULL), 'wrong job or checkout')
+    require(('WA_PUBLISH_TOKEN' in os.environ) == (args.phase in ('stage','finish'))
+            and ('WA_CONFIRM_TOKEN' in os.environ) == (args.phase == 'confirm'),
             'credential separation')
     pin = bytes.fromhex((ROOT/'publisher.pub.hex').read_text().strip())
     require(len(pin)==32 and sha(pin)==os.environ['WA_PIN_SHA256'], 'independent pin mismatch')
@@ -166,8 +248,25 @@ def main():
         digest = build(tmp/'wa-cache',src,commit,seq,pin)
         with open(os.environ['GITHUB_OUTPUT'],'a') as out:
             print('digest='+(digest or ''),file=out)
+    elif args.phase == 'baseline':
+        # No signing credential in this step. Verify live signatures or the committed starter.
+        import pipeline
+        old,prev = pipeline.previous(pin)
+        require(old.get('sequence',0)+1 == seq,'unexpected signing sequence')
+        if seq == 1:
+            import starter_archive
+            starter_archive.stage(tmp/'donors')
+        else:
+            publish.hydrate(tmp/'donors',old)
+        with (tmp/'baseline.json').open('xb') as out:
+            out.write(canonical([old,prev]))
     elif args.phase == 'sign':
-        sign(src,pending,os.environ['WA_EXPECTED'],commit,seq,pin)
+        baseline = publish.read(tmp/'baseline.json',64*protocol.MIB)
+        require(sha(baseline)==os.environ['WA_APPROVED_BASELINE'], 'unapproved baseline')
+        old,prev = parse(baseline)
+        digest = sign(src,pending,os.environ['WA_APPROVED_CANDIDATE'],commit,seq,pin,old,prev,sys.stdin.buffer)
+        # Export via the protected control plane before storage receives the bundle.
+        protocol.atomic(tmp/'recovery.json',recovery_record(pending,seq,commit,digest))
     else:
         result = resume(pending,commit,seq,pin,args.phase,args.shard)
         if args.phase == 'inspect':
@@ -176,9 +275,9 @@ def main():
         else:
             if args.phase in ('finish','confirm'):
                 with zipfile.ZipFile(pending) as z:
-                    receipt = dict(sequence=seq,commit=commit,channel_sha256=sha(z.read('channel.json')),
-                                   checkpoint_sha256=sha(pending.read_bytes()), release=result)
-                (tmp/'receipt.json').write_bytes(canonical(receipt))
+                    require(result == publish.WEB+f'tag/wa-{seq}-channel','wrong release receipt')
+                    receipt = receipt_bytes(seq,commit,sha(z.read('channel.json')),sha(pending.read_bytes()))
+                protocol.atomic(tmp/'receipt.json',receipt)
             print(result)
 
 

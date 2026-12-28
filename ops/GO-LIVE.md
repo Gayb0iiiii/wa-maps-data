@@ -1,140 +1,193 @@
-# Hosted publication proposal (disabled)
+# WA hosted publisher • local proposal only
 
-This is an offline-tested candidate for Gayb0iiiii/wa-maps-data. It adds
-no live trigger. The existing validation job remains read-only. No GitHub
-artifact, runner cache, Actions log or public Git branch is a private journal.
+The template in publisher.yml.example is inactive. Only the existing validator
+runs on main. Keep the Perth schedule as the sole scheduler. Disable any
+date-commit fallback before promotion. Never move main or allow parallel
+manual releases during a pending transaction. Actions concurrency alone cannot
+exclude manual releases or pin main. Preserve a single operational writer
+through confirmed success. Never enable paid overflow.
 
-## Decisions required before enabling
+## Secretless rehearsal first
 
-1. Approve the complete, permanent public offer in DATABASE.md, including the
-   public WA search/address, road, routing and atlas data. Confirm joint
-   database and individual content rights, notices and current source terms.
-   Assign a continuity owner and backup budget. This is the new generation,
-   not the separate historical donor pack. Its public URL is
-   https://github.com/Gayb0iiiii/wa-maps-data/releases/download/wa-1-database/database.zip
-   for sequence 1. This URL is reserved by convention and is not live.
-2. Verify the repository ID, protect main and workflow modifications with
-   reviewed changes, enable immutable releases, exclude all other writers
-   and prevent main changes throughout a pending publication. No automatic
-   escape exists if a pinned commit ceases to be main. The API has no atomic
-   compare-and-swap on latest. Keep direct release management restricted.
-3. Approve private durable storage or stop. This design requires one private,
-   versioned, strongly consistent Amazon S3 bucket with public access blocked,
-   encryption, create-only conditional writes enforced by policy, no delete
-   or overwrite rights for jobs, version retention, recovery copies and an
-   independent backup/recovery test. Do not enable billable usage without
-   a separate budget decision. Use an appropriate retention lock. No private
-   payloads go to public Actions artifacts. No new repo or VM is needed.
-4. Prepare a dedicated Ed25519 seed with controlled offline backup and
-   independent verification of the raw public key. Put its 64 hex public
-   characters in publisher.pub.hex for validation. Provision the trusted
-   raw 32 bytes separately on clients. Store the seed only as Base64
-   WA_SIGN_SEED in wa-sign. Never supply it in chat or to the build or
-   release job. Keep the offline key for recovery. Test recovery without
-   rotating the pin. Put a repository-scoped token (Contents write,
-   Administration read and metadata read) only in wa-release as
-   WA_PUBLISH_TOKEN. Verify actual endpoint access including the push
-   permission response, protected branch and immutable-releases checks.
-   Do not grant an administrative write scope. Never echo secrets.
-5. Review and move publisher.yml.example to .github/workflows/publisher.yml
-   only after approval. Use protected main-only environments wa-build,
-   wa-sign and wa-release. Gate their first use with independent review.
-   Set WA_APPROVED_COMMIT to the reviewed full main SHA in each environment
-   and WA_PIN_SHA256 to the independent SHA-256 of the raw public key.
-   Restrict changes to these pins and to all workflows with environment
-   access. Do not allow an untrusted workflow to request these roles.
-   Review each new code commit before updating pins. Use repository variables
-   WA_BUCKET, WA_OWNER (12 digits) and WA_REGION.
-6. Configure GitHub OIDC trust for sts.amazonaws.com scoped to the exact
-   repository and environment, with separate WA_ROLE_ARN values per
-   environment. Require protected refs and reviewed workflow identity.
-   Build can create builds/RUN_ID.zip and read the preceding receipt.
-   Sign can read candidates and create sequence/N/pending.zip. Release
-   can read pending and create sequence/N/receipt.json. Allow GetObject
-   for the required HEAD operations. Deny public ACLs, listing and deletes.
-   GitHub job permissions are contents read and id-token write. OIDC
-   capability is job-wide, so build must have no signing or release rights.
-   Validate the installed AWS CLI v2 supports s3api put-object --if-none-match,
-   SHA-256 checksums, version IDs and web identity. No CLI is installed here.
-   Ubuntu 24.04 x86-64 needs Bash, Git, OpenSSL, Python 3.12, the repository's
-   locked wheels and the validator's native packages and pinned Valhalla source.
-7. Rehearse with protected test infrastructure and synthetic data before any
-   live approval. Test IAM denial, artifact visibility, GitHub API behaviour,
-   initial bootstrap, second publication, timeout, lost acknowledgments,
-   restoration from backup and a clean anonymous download/restore. Check
-   live costs and limits before activation. Obtain explicit approval before
-   any public writes, including the first database prerelease. Require
-   another decision for unattended signing and publication.
+Only after separate approval, prepare a disposable rehearsal branch whose
+parent tree is exactly the reviewed local tree. Add only the separately
+reviewed mock workflow. Pin the subject tree, run on public Ubuntu 24.04
+with permissions {}, no environments, OIDC, artifacts, credentials, data
+sources or publication. Use preinstalled Python 3.12, cryptography (raw
+Ed25519 methods), requests, Git and Bash. The tests generate only temporary
+synthetic signatures. Run the test_checkpoint, test_hosted, test_publish,
+test_repair, test_graph_build, test_graph_diagnostics, test_atlas_identity,
+test_change_plan, test_migration, test_starter_archive and test_object_delta
+modules from data-tools, then the client suite. Stop on missing tools.
 
-## Operation and recovery
+## Storage prerequisites and rehearsal
 
-Use the existing Perth task only. After approval, replace its validation
-dispatch and build-request commit fallback with a single protected workflow
-dispatch on main for the next sequence. Do not commit date changes or history
-during a pending transaction. Confirm task dispatch capability first. No cron,
-push trigger or automatic workflow chaining is included. Keep the same
-wa-regions-v1 concurrency group and exclusive operational lock until receipt.
-Do not queue requests behind a pending transaction. A green skipped job is
-not proof of publication. Confirm the receipt, latest and anonymous bytes.
+* Primary private R2 Standard bucket wa-maps-checkpoints. Keep both public
+  access mechanisms off. Check account identity and default jurisdiction.
+  The transport uses https://<account>.r2.cloudflarestorage.com, region auto,
+  not an Oceania-specific URL. No S3 version IDs, SSE headers or AWS IAM.
+* Recovery design chosen here requires a separate private R2 bucket under
+  independent account control. This is a second failure domain for account
+  loss, not provider-wide disaster recovery. Maintain an independent export
+  of exact release bytes, pinned source, notices, audit, receipts, release
+  links and recovery digests outside the primary account. Monitor historical
+  downloads indefinitely. Do not enable production without a tested backup.
+* Require retention locks on sequence/ in both accounts before use. Protect
+  builds/ through signing. No expiration of unresolved transactions. No job
+  gets delete, administrative or listing rights. Approve capacity and costs
+  before activation. A rolling 30-day window at 180 MB/day takes about 5.4
+  GB per copy before overhead. No automatic cleanup is implemented. Permanent
+  locks can exhaust free storage. Reconcile retention and cost explicitly.
+* Future protected storage-only rehearsal needs a dedicated synthetic prefix
+  and temporary R2 credentials limited to HeadObject, GetObject and PutObject
+  for exact test paths. Do not use the production sequence namespace. Verify
+  installed AWS CLI v2 supports put-object --if-none-match '*' and returns
+  ContentRange for get-object --range. Test a small and representative sized
+  synthetic object, duplicate and conflicting writes, lost PUT response, full
+  readback, failure of each copy, and restoration into a clean isolated
+  namespace. Verify 409/412 conflicts never replace bytes. Confirm anonymous
+  GET denied. This live harness and cloud permissions are not provisioned.
+  The local tests intercept the CLI, not the real R2 endpoint.
+* Keep transactions create-only. Candidate names are builds/<digest>.zip.
+  Signed checkpoints and receipts are sequence/N/pending.zip and
+  sequence/N/receipt.json. Recovery writes precede primary writes. An
+  uncertain PUT never causes a blind write retry. Accept only exact full
+  readback. Resume rereads the approved checkpoint from both stores. Prior
+  receipts are checked against the independently authenticated live channel.
+  A lost primary can be repopulated under separate operator approval with
+  python3 ops/checkpoint.py restore pending (or receipt), a fresh private
+  RUNNER_TEMP and independently recorded WA_EXPECTED, with only read access
+  to backup and create/read on primary. Never restore over a conflict. Recheck
+  signatures, both digests, approved main and predecessor before resuming.
+  Missing backup blocks publication. Reconcile it independently first.
 
-- **prepare** with sequence 1 uses the verified starter. Next sequences need
-  the preceding verified receipt and signed channel, and rehydrate donors
-  from the exact public archive. No-change builds create no signed bundle.
-  A hold stops the run. The build rechecks the transfer plan and delta replay.
-  The signing job checks the independent digest from the successful build,
-  object hashes, audit, exact graph evidence, pin, commit and sequence.
-  It binds the audit digest and predecessor in the signed manifest.
-- Store the signed bundle before any public write. Keep private pending
-  bundles and receipts as long as needed for recovery. Expire unsigned
-  candidates only after confirming a durable signed copy or reconciliation.
-  A pending key is unique per sequence. Never overwrite it or rebuild a
-  partially published sequence. If storage returns an uncertain result,
-  independently verify versions, hashes and signatures first.
-- **resume** with the same sequence and approved commit reads the private
-  checkpoint, verifies existing drafts and immutable uploads, and fills
-  only missing assets. Job 0 publishes and anonymously checks the exact
-  offer before its shard. Remaining jobs run serially. Finish rechecks all
-  shards, refuses missing/incomplete shards, verifies the manifest and
-  rechecks the predecessor before publishing the stable pointer last.
-  A failed upload may have succeeded. A digest conflict, damaged draft,
-  mismatched tag, token expiry, changed main or changed predecessor requires
-  inspection. Never force, retag, delete, or automatically retry an uncertain
-  write. Existing matching assets incur reads only.
-- **confirm** after an uncertain stable write requires the exact live
-  sequence, immutable releases, commit, all assets and anonymous latest.
-  It cannot write to GitHub. It attempts to create the private success
-  receipt. If that receipt already exists, compare it independently instead
-  of overwriting it. No rollback by decrement. Restore known-good data
-  through a higher reviewed signed sequence.
-- Preserve the exact public offer indefinitely, including for interrupted
-  and superseded releases. Back up signed bundles, the exact ZIP bytes,
-  release metadata, code, source audit and notices independently. The ZIP
-  can be reconstructed from the checkpoint and pinned commit. Verify its
-  digest against the upload receipt. Monitor historical URLs, perform
-  periodic unauthenticated restores and maintain a continuity plan for
-  loss of the host. Immutability alone does not guarantee retention.
-  Backup administration and monitoring remain operator responsibilities.
+## Protected jobs and approvals
 
-## Limits and budget
+Protect reviewed main, environment configuration and every workflow that
+can reach a protected environment. Enable immutable releases and verify the
+repository identity. Require main-only environments and an independent
+reviewer, prevent self-review and bypass. Approve the exact commit before
+any job. In every environment set WA_APPROVED_COMMIT, WA_PIN_SHA256
+(SHA-256 of the independently trusted raw 32-byte Ed25519 public key),
+R2_ACCOUNT, RECOVERY_ACCOUNT and RECOVERY_BUCKET. Commit only the matching
+publisher.pub.hex public pin. Trust the device pin through an independent
+path. Keep an offline key backup. Never use any exposed credential.
 
-Every job has a 330-minute timeout under the previously documented 360-minute
-hosted cap. Each shard has at most 800 uploads and two release writes, about
-120 minutes at nine seconds per write before network delays. Six full-object
-jobs cover 4,213 objects. One more handles 186 example patches. Including
-the database archive, manifest, channel and ten draft/release pairs, that
-example takes 4,422 writes, about 11.1 hours of pacing, plus builds and reads.
-Actual counts depend on the new build. Finish still verifies all new assets
-anonymously. Slow service can exceed the timeout, particularly at finish.
-No successful time or rate-limit guarantee comes from a mock. A repeated
-verification timeout needs explicit engineering review, never bypass checks.
+The Ubuntu runner needs the existing validator wheels and native toolchain.
+Only the build job compiles the tile writer. The storage steps need AWS CLI
+v2 already on PATH. Supply R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and
+R2_SESSION_TOKEN only at the storage steps. Use BACKUP_ prefixes for the
+independent recovery account. Never put parent tokens in Actions. Short-lived
+credentials must remain valid for each step. A trusted issuer or manual
+rotation is still required. No automatic credential broker is included.
+Actions permissions are contents read. There is no AWS OIDC role.
 
-Checkpoint cap 768 MiB. Complete offer cap 512 MiB. Existing 128 MiB regional
-object, 8 MiB manifest, 500 MB aggregate and all client limits remain.
-An example ~180 MB checkpoint retained daily adds ~66 GB/year privately,
-before backups and temporary candidates. Nine checkpoint reads per initial
-example (candidate, seven stages and finish) are roughly 1.6 GB outbound.
-Public releases also grow by one complete database plus new objects per
-generation. Budget versioned storage, requests, restore/backup, egress and
-runner usage. Standard public Ubuntu runners are the intended free tier.
-No live quota, account, dollar price or free entitlement was verified offline.
-Do not enable paid overflow or assume storage is free.
+1. **prepare / wa-build** reads the prior receipt when needed, validates
+   against the starter or verified successor, checks the complete plan and
+   writes only a private unsigned candidate (create/read builds). No change
+   creates no candidate. Review native QA, all holds, public exposure,
+   database rights, watermarks and candidate digest independently.
+2. **Private sealing service** runs outside public Actions. Do not attach a
+   self-hosted runner to the public repository. Use an authenticated protected
+   prepare dispatch, verifying the event, repository ID, protected main SHA
+   and reviewer decision independently. Relay its verified context to an
+   ephemeral private cloud worker. Environment strings alone prove nothing.
+   A separate reader runs checkpoint.py get candidate with WA_EXPECTED set to
+   the approved candidate hash and hosted.py baseline with metadata read.
+   Independently authenticate the starter or current signed channel and
+   retain SHA-256 of the exact canonical baseline.json as WA_APPROVED_BASELINE.
+   Pass candidate.zip, baseline.json and donors/ read-only under RUNNER_TEMP.
+   Use a pinned, clean checkout and an image with reviewed dependencies
+   preinstalled. No installs, network, storage tokens or repository tokens
+   in the signing sandbox. Reject changed inputs and unreviewed native QA.
+   Run python3 data-tools/hosted.py sign with WA_APPROVED_CANDIDATE,
+   the protected context, key pin and fixed WA_INITIAL_UNTIL for sequence 1.
+   The secret manager supplies exactly 32 raw seed bytes over a private pipe
+   on stdin and closes it. Never use the environment or a command argument.
+   Only pending.zip and recovery.json leave the sandbox privately. The
+   service, dispatch verifier, secret store and volume handoff are prerequisites.
+   The CLI does not create isolation or authenticate its own environment.
+
+   Before either PUT, store recovery.json in an independently controlled,
+   durable append-only ledger indexed by commit and sequence. It pins both
+   pending.zip and the future successful receipt, without claiming success.
+   Require independent readback. A separate storage worker runs
+   python3 ops/checkpoint.py put pending with WA_EXPECTED from approval
+   and WA_RECORDED_PENDING from that ledger. Freeze on any mismatch.
+   Never source both from the upload. The worker cannot itself prove ledger
+   independence. Set WA_APPROVED_RECEIPT and WA_RECORDED_RECEIPT from the
+   corresponding approval and ledger before resume or confirm. Supply the
+   confirmed predecessor receipt digest as WA_PRIOR_RECEIPT at next prepare.
+   Both copies must match it. No digest may come from an untrusted R2 read.
+
+   Allow ample ticket lifetime for queueing and upload, up to seven days.
+   Draft creation, restart and final publication require more than 180 seconds
+   remaining. This margin covers normal API latency, not an outage. If a
+   pending ticket expires before publication, hold for operator reconciliation.
+   Never edit a locked checkpoint or regenerate signatures in place. Already
+   immutable offers can still be verified and promotion completed after expiry.
+3. **resume / wa-release** requires protected WA_APPROVED_PENDING and separate
+   approval for permanent public distribution. Read pending from both stores,
+   create/read the receipt in both. Only release steps get WA_PUBLISH_TOKEN
+   (repository Contents write, Administration read, metadata read). The first
+   job publishes the complete database and any initial ticket before shards.
+   Remaining shards are serialized. Finish requires all immutable shards and
+   verified anonymous bytes before manifest and stable channel, in that order.
+   This operation makes public writes even when the stable channel fails.
+4. **confirm / wa-confirm** uses a separate WA_CONFIRM_TOKEN (Contents read,
+   Administration read, metadata read), WA_APPROVED_PENDING and the same
+   private receipt rights. It verifies the exact live release after an
+   ambiguous stable response. GitHub non-GET requests are forbidden. Record
+   the matching receipt only after confirmed success. Never decrement a
+   sequence. Restore known-good data via a higher reviewed signed sequence.
+
+Manual dispatch only for prepare, resume and confirm. Private sealing is separate.
+No live publisher is authorised. Rehearse a protected test transaction, key
+recovery and second generation before considering unattended approvals.
+Failures, stale heads, expired credentials, unexpected tags, draft conflicts,
+hash failures and changed predecessors require inspection before resumption.
+Never treat a skipped job as a verified release.
+
+## Protected storage rehearsal and issuer contract
+
+After separate approval use a dedicated wa-r2-rehearsal environment with a
+reviewed workflow SHA, protected ref, required reviewer and no release or
+signing secrets. Use a separate storage-only harness. Production layout()
+never accepts test paths. Reserve rehearsal/<run-id>-<attempt>/ in each
+account with exactly small.bin (1 KiB) and sample.bin (180,000,000 bytes)
+and a primary restore.bin. Precompute deterministic synthetic bytes and
+record both hashes offline. Test anonymous denial, conditional PUT, range
+readback, conflict without overwrite, dropped response after commit,
+failure between stores and recovery to restore.bin from the independent
+copy. Compare the entire restored content to the offline pin. Log counts,
+status classes and hashes only. No listing or deletion. Plan up to 541 MB
+including restore. Approve a test-only 24-hour lock and cleanup after 48
+hours, then verify absence independently. Never apply expiry to sequence/.
+
+Use two separately administered credential issuers. Keep bucket-limited
+parent secrets in their respective cloud secret stores. Each issuer should
+validate a single-use short-lived GitHub OIDC assertion against GitHub keys,
+issuer, dedicated audience, repository ID 1495134299, owner, environment,
+approved workflow path and SHA, ref, event, run and attempt. Deny replay,
+forks, pull requests and unexpected requests. Grant id-token write only to
+the future protected caller. Derive the bucket and exact keys server-side.
+Use local R2 temporary credential signing with explicit actions instead of
+a broad read-write scope. Give 30 minutes per small rehearsal batch and
+refresh only on a new authorised request. Limit to HeadObject/GetObject,
+adding PutObject only for approved destinations. Never grant list/delete.
+Mask all three temporary values before use. Do not log tokens or pass them
+as job outputs. The existing template consumes step secrets and lacks this
+broker. Require a new review before connecting it. Rehearse denial of
+wrong ref, path, expired assertion, replay and access outside the prefix.
+
+## Capacity
+
+330 minutes per job against a 360-minute hosted ceiling. 800 uploads plus
+two release writes take about 120 minutes of pacing before reads or delays.
+4,213 objects plus 186 illustrative patches require seven shard jobs. Allow
+roughly 11 hours pacing plus build, transfer, runner queues and verification.
+Small anonymous verification reads have at most four concurrent workers per
+shard. All must pass. Slow reads or throttling can still block finish.
+Checkpoint cap 768 MiB, database ZIP cap 512 MiB, early installation cap
+500,000,000 bytes. 128 MiB object and 8 MiB manifest limits remain. Test
+actual timings, capacity and pricing before enabling.

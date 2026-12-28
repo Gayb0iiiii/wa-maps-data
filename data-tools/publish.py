@@ -4,6 +4,8 @@ The runner owns the exclusive publisher lock and checks signatures. This module
 never reads a signing key, changes repository settings, or deletes an asset.
 """
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
+import base64
 import io
 import tempfile
 import importlib.util
@@ -36,7 +38,7 @@ MAX_CHANNEL = 64 * 1024
 HASH = re.compile('[a-f0-9]{64}')
 CDN = {'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}
 ASSET = re.compile(re.escape(BASE) + r'wa-[1-9][0-9]{0,15}(?:-[1-9][0-9]{0,5}/[a-f0-9]{64}\.gz'
-                   r'|-database/database\.zip|/manifest\.json|-channel/channel\.json)')
+                   r'|-database/(?:database\.zip|initial\.json)|/manifest\.json|-channel/channel\.json)')
 NOTICE = ('Offline WA map data. © OpenStreetMap contributors via Geofabrik, '
           '[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). '
           'Historical TOPO250K Roads, © Commonwealth of Australia '
@@ -112,10 +114,11 @@ def public_bytes(url, limit, digest=None, size=None):
 
 
 class GitHub:
-    def __init__(self):
-        self._token = os.environ.get('WA_PUBLISH_TOKEN')
+    def __init__(self, *, readonly=False):
+        self.readonly = readonly
+        self._token = os.environ.get('WA_CONFIRM_TOKEN' if readonly else 'WA_PUBLISH_TOKEN')
         require(self._token and not any(c.isspace() for c in self._token),
-                'WA_PUBLISH_TOKEN is missing or invalid')
+                'missing or invalid GitHub credential')
         self.next_write = time.monotonic() + 9
 
     def call(self, path, method='GET', body=None, upload=None, missing=False):
@@ -130,6 +133,7 @@ class GitHub:
             headers['Content-Type'] = 'application/octet-stream'
         writing = method != 'GET'
         if writing:
+            require(not self.readonly,'read-only reconciliation')
             time.sleep(max(0, self.next_write - time.monotonic()))
             self.next_write = time.monotonic() + 9
         # An uncertain write is reconciled from the draft on the next invocation.
@@ -156,7 +160,7 @@ class GitHub:
         meta = self.call('')
         require(meta.get('full_name') == REPO and meta.get('visibility') == 'public' and
                 meta.get('private') is False and not meta['archived'] and
-                meta.get('permissions', {}).get('push') is True, 'Public writable repo required')
+                (getattr(self,'readonly',False) or meta.get('permissions', {}).get('push') is True), 'Public writable repo required')
         require(self.call('/immutable-releases').get('enabled') is True, 'Immutable releases required')
         branch = quote(meta['default_branch'], safe='')
         head = self.call('/branches/' + branch)
@@ -215,7 +219,7 @@ class GitHub:
             require(len(records) == 1 and records[0]['immutable'] is True and
                     records[0]['draft'] is False, 'Missing immutable dependency')
 
-    def draft(self, tag, commit, stable, manifest_hash, verify_only):
+    def draft(self, tag, commit, stable, manifest_hash, verify_only, guard=None):
         # Include drafts, which may be invisible to the by-tag endpoint.
         seq = tag.split('-')[1]
         text = (NOTICE + f'\n\n[Complete database]({BASE}wa-{seq}-database/database.zip) '
@@ -231,6 +235,8 @@ class GitHub:
             return obj
         require(not verify_only, 'Missing completed release')
         require(self.call('/git/ref/tags/' + tag, missing=True) is None, 'Existing tag collision')
+        if guard:
+            guard()
         return self.call('/releases', method='POST',
                          body=dict(tag_name=tag, name=tag, target_commitish=commit, body=text,
                                    draft=True, prerelease=not stable, make_latest='false'))
@@ -246,12 +252,14 @@ class GitHub:
                 return found
         raise RuntimeError('Too many release assets')
 
-    def release(self, tag, assets, commit, manifest_hash, final_guard=None, *, verify_only=False):
+    def release(self, tag, assets, commit, manifest_hash, final_guard=None, *, verify_only=False, draft_guard=None):
         stable = final_guard is not None
-        obj = self.draft(tag, commit, stable, manifest_hash, verify_only)
+        obj = self.draft(tag, commit, stable, manifest_hash, verify_only, draft_guard)
         require(not verify_only or obj['draft'] is False, 'Unfinished release')
         require(type(obj['id']) is int and obj['tag_name'] == tag and
                 obj['target_commitish'] == commit, 'Release identity mismatch')
+        if obj['draft'] and draft_guard:
+            draft_guard()
         prefix = '/releases/' + str(obj['id'])
         current = self.asset_list(prefix)
         require(current.keys() <= assets.keys(), 'Unknown draft assets')
@@ -284,6 +292,8 @@ class GitHub:
             self.guard(commit)
             require(self.call('/git/ref/tags/' + tag, missing=True) is None,
                     'Unexpected tag before publication')
+            if draft_guard:
+                draft_guard()
             if stable:
                 final_guard()
             obj = self.call(prefix, method='PATCH', body=dict(draft=False, prerelease=not stable,
@@ -291,8 +301,16 @@ class GitHub:
         require(obj['immutable'] is True and not obj['draft'] and obj['prerelease'] is (not stable)
                 and obj['tag_name'] == tag, 'Published release state unconfirmed')
         require(self.call('/commits/' + tag)['sha'] == commit, 'Wrong release commit')
-        for name, (_, digest, size) in sorted(assets.items()):
+        def verify_public(item):
+            name, (_, digest, size) = item
             public_bytes(BASE + tag + '/' + name, size, digest, size)
+        # Only parallelise small anonymous reads. Every result is required before promotion.
+        if verify_only and len(assets)>1 and max(a[2] for a in assets.values())<=8*1024**2:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(verify_public,sorted(assets.items())))
+        else:
+            for item in sorted(assets.items()):
+                verify_public(item)
 
 
 def hydrate(cache, old):
@@ -389,7 +407,7 @@ def publish(bundle: Path, expected_previous_sha256: str | None, commit: str, pub
     tags = sorted(shards)
     require((phase == 'stage' and type(shard) is int and 0 <= shard < max(1,len(tags)))
             or (phase != 'stage' and shard is None), 'Invalid shard selection')
-    api = GitHub()
+    api = GitHub(readonly=phase=='confirm')
     api.guard(commit)
     confirming = phase == 'confirm'
     if confirming:
@@ -411,8 +429,25 @@ def publish(bundle: Path, expected_previous_sha256: str | None, commit: str, pub
                     out.write(public_bytes(url,size,digest,size))
         offer = database(bundle, manifest, manifest_data, location)
         verify = phase in ('finish','confirm')
-        api.release(f'wa-{n}-database', {'database.zip':offer}, commit, sha(manifest_data),
-                    verify_only=verify or (phase == 'stage' and shard != 0))
+        contents = {'database.zip':offer}
+        initial = bundle/'initial.json'
+        ticket_guard = None
+        if initial.exists():
+            data = read(initial,128*1024)
+            auth = protocol.verify(data,public_key)
+            require(n==auth['sequence']==1 and auth['purpose']=='wa-initial-v1'
+                    and all(protocol.canonical(auth[k])==protocol.canonical(channel[k]) for k in protocol.COMMON)
+                    and type(auth['expires']) is int and offer[2] <= 500_000_000
+                    and (auth['archive_sha256'],auth['archive_size']) == offer[1:]
+                    and base64.b64decode(auth['channel'],validate=True)==channel_data,
+                    'initial offer mismatch')
+            def ticket_guard():
+                # Allow for the final PATCH timeout. Immutable releases remain verifiable after expiry.
+                now = time.time()
+                require(now + 180 < auth['expires'] <= now + 7*86400, 'initial ticket expires too soon')
+            contents['initial.json'] = (initial,sha(data),len(data))
+        api.release(f'wa-{n}-database', contents, commit, sha(manifest_data),
+                    draft_guard=ticket_guard, verify_only=verify or (phase == 'stage' and shard != 0))
     if phase == 'stage':
         if tags:
             api.release(tags[shard], shards[tags[shard]], commit, sha(manifest_data))

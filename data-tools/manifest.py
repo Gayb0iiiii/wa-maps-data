@@ -112,6 +112,15 @@ def envelope(value,sign):
     return canonical(dict(signed=value,signature=base64.b64encode(sign(canonical(value))).decode()))
 
 
+def watermarks(report):
+    sources=report['sources']
+    osm,ga=sources['osm'],sources['ga']
+    # The tiny pointer includes effective watermarks only. Full provenance is recorded separately.
+    return dict(osm={k:osm[k] for k in ('timestamp','sequence','sha256')},
+                ga={k:ga.get(k) for k in ('retrieved','sha256','survey_date','stale')},
+                dbca='unknown',main_roads='unknown')
+
+
 def plan(inv,prev,sources,commit,feed,bundle, *, donors=None, expected_deltas=None):
     """Called only by the private release runner after gates and change checks."""
     require(re.fullmatch('[0-9a-f]{40}',commit),'commit required')

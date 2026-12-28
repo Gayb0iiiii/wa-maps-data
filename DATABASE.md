@@ -31,3 +31,8 @@ name from [DBCA](https://library.dbca.wa.gov.au/FullTextFiles/023854.pdf).
 No endorsement or assurance of access, closures or road condition.
 Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
 See NOTICE and LICENSE for software terms.
+
+For the hosted sequence-one bootstrap, initial.json is a separate, signed,
+expiring authorisation for this exact ZIP. It binds the original signed
+channel and archive length and SHA-256. Expiry affects first installation only.
+The machine-readable database offer must remain available after expiry.

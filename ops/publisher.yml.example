@@ -5,22 +5,18 @@ on:
     inputs:
       operation:
         type: choice
-        options: [confirm, resume, prepare]
+        options: [prepare, resume, confirm]
         required: true
       sequence:
         type: string
         required: true
 permissions:
   contents: read
-  id-token: write
 concurrency:
   group: wa-regions-v1
   cancel-in-progress: false
 env:
   WA_SEQUENCE: ${{ inputs.sequence }}
-  WA_BUCKET: ${{ vars.WA_BUCKET }}
-  WA_OWNER: ${{ vars.WA_OWNER }}
-  AWS_REGION: ${{ vars.WA_REGION }}
   PYTHONHASHSEED: '0'
   PYTHONDONTWRITEBYTECODE: '1'
   OPENBLAS_NUM_THREADS: '1'
@@ -36,14 +32,14 @@ jobs:
     env:
       WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
       WA_PIN_SHA256: ${{ vars.WA_PIN_SHA256 }}
-      AWS_ROLE_ARN: ${{ vars.WA_ROLE_ARN }}
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Fetch exact public commit without credentials
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$WA_SEQUENCE" =~ ^[1-9][0-9]{0,15}$ ]]
+          test "$GITHUB_SHA" = "$WA_APPROVED_COMMIT"
+          test "$GITHUB_REF_PROTECTED" = true
           git init -q .
           git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
           git fetch -q --depth=1 origin "$GITHUB_SHA"
@@ -70,53 +66,38 @@ jobs:
             python3-polib python3-requests
           bash native/build-tiles.sh "$RUNNER_TEMP/wa-native"
           cat "$RUNNER_TEMP/wa-native/builder.env" >> "$GITHUB_ENV"
-      - run: bash ops/checkpoint.sh get prior
+      - run: python3 ops/checkpoint.py get prior
         if: inputs.sequence != '1'
+        env:
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          RECOVERY_ACCOUNT: ${{ vars.RECOVERY_ACCOUNT }}
+          RECOVERY_BUCKET: ${{ vars.RECOVERY_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.R2_SESSION_TOKEN }}
+          WA_EXPECTED: ${{ vars.WA_PRIOR_RECEIPT }}
+          BACKUP_AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          BACKUP_AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          BACKUP_AWS_SESSION_TOKEN: ${{ secrets.BACKUP_R2_SESSION_TOKEN }}
       - id: build
         run: python3 data-tools/hosted.py build
         env:
+          WA_PRIOR_RECEIPT: ${{ vars.WA_PRIOR_RECEIPT }}
           WA_REPO_METADATA_TOKEN: ${{ github.token }}
-      - run: bash ops/checkpoint.sh put candidate
+      - run: python3 ops/checkpoint.py put candidate
         if: steps.build.outputs.digest != ''
-  sign:
-    needs: [candidate]
-    if: >-
-      ${{ needs.candidate.outputs.digest != '' &&
-          github.ref == 'refs/heads/main' && github.ref_protected &&
-          github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
-    environment: wa-sign
-    runs-on: ubuntu-24.04
-    timeout-minutes: 330
-    env:
-      WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
-      WA_PIN_SHA256: ${{ vars.WA_PIN_SHA256 }}
-      AWS_ROLE_ARN: ${{ vars.WA_ROLE_ARN }}
-    steps:
-      - name: Fetch exact public commit without credentials
-        shell: bash
-        run: |
-          set -euo pipefail
-          git init -q .
-          git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
-          git fetch -q --depth=1 origin "$GITHUB_SHA"
-          git checkout -q --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Install locked Python 3.12 wheels
-        run: |
-          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
-      - run: bash ops/checkpoint.sh get candidate
-      - run: python3 data-tools/hosted.py sign
         env:
-          WA_EXPECTED: ${{ needs.candidate.outputs.digest }}
-          WA_SIGN_SEED: ${{ secrets.WA_SIGN_SEED }}
-      - run: bash ops/checkpoint.sh put pending
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          RECOVERY_ACCOUNT: ${{ vars.RECOVERY_ACCOUNT }}
+          RECOVERY_BUCKET: ${{ vars.RECOVERY_BUCKET }}
+          WA_EXPECTED: ${{ steps.build.outputs.digest }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.R2_SESSION_TOKEN }}
+  # Signing is a private offline service boundary. No signing seed in Actions.
   first:
-    needs: [sign]
     if: >-
-      ${{ !cancelled() && (inputs.operation == 'resume' ||
-          (inputs.operation == 'prepare' && needs.sign.result == 'success')) &&
+      ${{ inputs.operation == 'resume' &&
           github.ref == 'refs/heads/main' && github.ref_protected &&
           github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
     environment: wa-release
@@ -125,7 +106,6 @@ jobs:
     env:
       WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
       WA_PIN_SHA256: ${{ vars.WA_PIN_SHA256 }}
-      AWS_ROLE_ARN: ${{ vars.WA_ROLE_ARN }}
     outputs:
       indices: ${{ steps.inspect.outputs.indices }}
     steps:
@@ -133,6 +113,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$WA_SEQUENCE" =~ ^[1-9][0-9]{0,15}$ ]]
+          test "$GITHUB_SHA" = "$WA_APPROVED_COMMIT"
+          test "$GITHUB_REF_PROTECTED" = true
           git init -q .
           git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
           git fetch -q --depth=1 origin "$GITHUB_SHA"
@@ -143,7 +126,18 @@ jobs:
           /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
-      - run: bash ops/checkpoint.sh get pending
+      - run: python3 ops/checkpoint.py get pending
+        env:
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          RECOVERY_ACCOUNT: ${{ vars.RECOVERY_ACCOUNT }}
+          RECOVERY_BUCKET: ${{ vars.RECOVERY_BUCKET }}
+          WA_EXPECTED: ${{ vars.WA_APPROVED_PENDING }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.R2_SESSION_TOKEN }}
+          BACKUP_AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          BACKUP_AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          BACKUP_AWS_SESSION_TOKEN: ${{ secrets.BACKUP_R2_SESSION_TOKEN }}
       - id: inspect
         run: python3 data-tools/hosted.py inspect
       - run: python3 data-tools/hosted.py stage --shard 0
@@ -161,7 +155,6 @@ jobs:
     env:
       WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
       WA_PIN_SHA256: ${{ vars.WA_PIN_SHA256 }}
-      AWS_ROLE_ARN: ${{ vars.WA_ROLE_ARN }}
     strategy:
       max-parallel: 1
       fail-fast: true
@@ -172,6 +165,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$WA_SEQUENCE" =~ ^[1-9][0-9]{0,15}$ ]]
+          test "$GITHUB_SHA" = "$WA_APPROVED_COMMIT"
+          test "$GITHUB_REF_PROTECTED" = true
           git init -q .
           git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
           git fetch -q --depth=1 origin "$GITHUB_SHA"
@@ -182,16 +178,26 @@ jobs:
           /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
-      - run: bash ops/checkpoint.sh get pending
+      - run: python3 ops/checkpoint.py get pending
+        env:
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          RECOVERY_ACCOUNT: ${{ vars.RECOVERY_ACCOUNT }}
+          RECOVERY_BUCKET: ${{ vars.RECOVERY_BUCKET }}
+          WA_EXPECTED: ${{ vars.WA_APPROVED_PENDING }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.R2_SESSION_TOKEN }}
+          BACKUP_AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          BACKUP_AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          BACKUP_AWS_SESSION_TOKEN: ${{ secrets.BACKUP_R2_SESSION_TOKEN }}
       - run: python3 data-tools/hosted.py stage --shard ${{ matrix.shard }}
         env:
           WA_PUBLISH_TOKEN: ${{ secrets.WA_PUBLISH_TOKEN }}
   finish:
     needs: [first, remaining]
     if: >-
-      ${{ !cancelled() && (inputs.operation == 'confirm' ||
-          (needs.first.result == 'success' &&
-          (needs.remaining.result == 'success' || needs.first.outputs.indices == '[]'))) &&
+      ${{ !cancelled() && needs.first.result == 'success' &&
+          (needs.remaining.result == 'success' || needs.first.outputs.indices == '[]') &&
           github.ref == 'refs/heads/main' && github.ref_protected &&
           github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
     environment: wa-release
@@ -200,12 +206,14 @@ jobs:
     env:
       WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
       WA_PIN_SHA256: ${{ vars.WA_PIN_SHA256 }}
-      AWS_ROLE_ARN: ${{ vars.WA_ROLE_ARN }}
     steps:
       - name: Fetch exact public commit without credentials
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$WA_SEQUENCE" =~ ^[1-9][0-9]{0,15}$ ]]
+          test "$GITHUB_SHA" = "$WA_APPROVED_COMMIT"
+          test "$GITHUB_REF_PROTECTED" = true
           git init -q .
           git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
           git fetch -q --depth=1 origin "$GITHUB_SHA"
@@ -216,8 +224,88 @@ jobs:
           /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
-      - run: bash ops/checkpoint.sh get pending
-      - run: python3 data-tools/hosted.py ${{ inputs.operation == 'confirm' && 'confirm' || 'finish' }}
+      - run: python3 ops/checkpoint.py get pending
+        env:
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          RECOVERY_ACCOUNT: ${{ vars.RECOVERY_ACCOUNT }}
+          RECOVERY_BUCKET: ${{ vars.RECOVERY_BUCKET }}
+          WA_EXPECTED: ${{ vars.WA_APPROVED_PENDING }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.R2_SESSION_TOKEN }}
+          BACKUP_AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          BACKUP_AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          BACKUP_AWS_SESSION_TOKEN: ${{ secrets.BACKUP_R2_SESSION_TOKEN }}
+      - run: python3 data-tools/hosted.py finish
         env:
           WA_PUBLISH_TOKEN: ${{ secrets.WA_PUBLISH_TOKEN }}
-      - run: bash ops/checkpoint.sh put receipt
+      - run: python3 ops/checkpoint.py put receipt
+        env:
+          WA_EXPECTED: ${{ vars.WA_APPROVED_RECEIPT }}
+          WA_RECORDED_RECEIPT: ${{ vars.WA_RECORDED_RECEIPT }}
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          RECOVERY_ACCOUNT: ${{ vars.RECOVERY_ACCOUNT }}
+          RECOVERY_BUCKET: ${{ vars.RECOVERY_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.R2_SESSION_TOKEN }}
+          BACKUP_AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          BACKUP_AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          BACKUP_AWS_SESSION_TOKEN: ${{ secrets.BACKUP_R2_SESSION_TOKEN }}
+  confirm:
+    if: >-
+      ${{ inputs.operation == 'confirm' &&
+          github.ref == 'refs/heads/main' && github.ref_protected &&
+          github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
+    environment: wa-confirm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
+      WA_PIN_SHA256: ${{ vars.WA_PIN_SHA256 }}
+    steps:
+      - name: Fetch exact public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$WA_SEQUENCE" =~ ^[1-9][0-9]{0,15}$ ]]
+          test "$GITHUB_SHA" = "$WA_APPROVED_COMMIT"
+          test "$GITHUB_REF_PROTECTED" = true
+          git init -q .
+          git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install locked Python 3.12 wheels
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
+      - run: python3 ops/checkpoint.py get pending
+        env:
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          RECOVERY_ACCOUNT: ${{ vars.RECOVERY_ACCOUNT }}
+          RECOVERY_BUCKET: ${{ vars.RECOVERY_BUCKET }}
+          WA_EXPECTED: ${{ vars.WA_APPROVED_PENDING }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.R2_SESSION_TOKEN }}
+          BACKUP_AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          BACKUP_AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          BACKUP_AWS_SESSION_TOKEN: ${{ secrets.BACKUP_R2_SESSION_TOKEN }}
+      - run: python3 data-tools/hosted.py confirm
+        env:
+          WA_CONFIRM_TOKEN: ${{ secrets.WA_CONFIRM_TOKEN }}
+      - run: python3 ops/checkpoint.py put receipt
+        env:
+          WA_EXPECTED: ${{ vars.WA_APPROVED_RECEIPT }}
+          WA_RECORDED_RECEIPT: ${{ vars.WA_RECORDED_RECEIPT }}
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          RECOVERY_ACCOUNT: ${{ vars.RECOVERY_ACCOUNT }}
+          RECOVERY_BUCKET: ${{ vars.RECOVERY_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.R2_SESSION_TOKEN }}
+          BACKUP_AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          BACKUP_AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          BACKUP_AWS_SESSION_TOKEN: ${{ secrets.BACKUP_R2_SESSION_TOKEN }}

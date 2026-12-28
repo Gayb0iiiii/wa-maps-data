@@ -30,7 +30,7 @@ class HostedTests(unittest.TestCase):
         self.pending = self.root/'pending.zip'
         self.folder = self.root/'bundle'
 
-    def fixture(self, count=10):
+    def fixture(self, count=10, components=None):
         paths = ['atlas/index.json','atlas/overview.json','land/35-117.jsonl',
                  'overview/35-117.jsonl','search/35-117.jsonl','tiles/0/000/001.gph',
                  'tiles/1/021/011.gph','tiles/2/000/123/456.gph']
@@ -38,15 +38,23 @@ class HostedTests(unittest.TestCase):
         inv = dict(osm='2026-12-12',files={},graph={})
         feed = self.root/'feed'
         (feed/'objects').mkdir(parents=True)
+        if components:
+            paths=list(components)
         for k in paths:
-            raw = k.encode()
+            raw = components[k] if components else k.encode()
             data = gzip.compress(raw,mtime=0)
             (feed/'objects'/(sha(data)+'.gz')).write_bytes(data)
             inv['files'][k] = dict(raw_sha256=sha(raw),raw_size=len(raw),sha256=sha(data),
                                    size=len(data),bounds=[117,-36,118,-35])
-        self.body = manifest.plan(inv,{'files':{}},{'test':True},COMMIT,feed,self.folder)
-        self.report = dict(changed=paths, removed=[], reasons=[], repeat=dict(
-            exact=3,total=3,equal_bodies=3,body_differences=[],header_classes={'equal':3}))
+        sources=dict(osm=dict(timestamp=inv['osm']+'T00:00:00Z',sequence=1,sha256='a'*64),ga={})
+        self.body = manifest.plan(inv,{'files':{}},manifest.watermarks(dict(sources=sources)),COMMIT,feed,self.folder)
+        self.old = dict(files=dict(inv['files']),osm=inv['osm'])
+        tiles=[k for k in paths if k.startswith('tiles/')]
+        del self.old['files'][tiles[0]]
+        self.report = h.change_plan.compare(self.old,self.body)
+        self.report.update(sources=sources,baseline_sequence=None,baseline_sha256=sha(canonical(self.old)),
+                           delta_projection=h.object_delta.prepare(self.old,self.body,self.report,self.root/'unused',feed)[1],repeat=dict(
+            exact=len(tiles),total=len(tiles),equal_bodies=len(tiles),body_differences=[],header_classes={'equal':len(tiles)}))
         self.save()
 
     def save(self):
@@ -58,8 +66,9 @@ class HostedTests(unittest.TestCase):
         self.digest = h.pack(self.folder,self.candidate,h.META)
 
     def seal(self, **kw):
-        os.environ['WA_SIGN_SEED'] = base64.b64encode(self.key.private_bytes_raw()).decode()
-        h.sign(self.candidate,self.pending,kw.get('digest',self.digest),COMMIT,1,kw.get('pin',self.pin))
+        self.pipe = io.BytesIO(self.key.private_bytes_raw())
+        os.environ.update(WA_APPROVED_CANDIDATE=self.digest, WA_INITIAL_UNTIL=str(int(h.time.time())+3600))
+        h.sign(self.candidate,self.pending,kw.get('digest',self.digest),COMMIT,1,kw.get('pin',self.pin),self.old,None,self.pipe)
 
     def run_phase(self, phase, index=None):
         return h.resume(self.pending,COMMIT,1,self.pin,phase,index)
@@ -92,7 +101,7 @@ class HostedTests(unittest.TestCase):
         before=len(self.api.calls)
         self.run_phase('confirm')
         self.assertTrue(all(m=='GET' for m,_ in self.api.calls[before:]))
-        self.assertEqual(sum(m=='POST' and '/assets?' in url for m,url in self.api.calls),4216)
+        self.assertEqual(sum(m=='POST' and '/assets?' in url for m,url in self.api.calls),4217)
 
     def test_reject_wrong_transfer_key_hold_and_nonidentical_graph(self):
         self.fixture()
@@ -120,10 +129,10 @@ class HostedTests(unittest.TestCase):
                 h.resume(self.pending,commit,seq,self.pin,'stage',0)
         with TemporaryDirectory() as tmp:
             dest=Path(tmp)
-            h.unpack(self.pending,dest,h.SIGNED|{'audit.json'})
+            h.unpack(self.pending,dest,h.signed_files(1))
             (dest/'audit.json').write_bytes(b'{}')
             self.pending.unlink()
-            h.pack(dest,self.pending,h.SIGNED|{'audit.json'})
+            h.pack(dest,self.pending,h.signed_files(1))
             with self.assertRaisesRegex(Refused,'audit'):
                 self.run_phase('stage',0)
         with zipfile.ZipFile(self.pending,'a') as z:
@@ -187,50 +196,136 @@ class HostedTests(unittest.TestCase):
     def test_receipt_bound_to_sequence_and_predecessor(self):
         path = self.root/'prior.json'
         path.write_bytes(canonical(dict(sequence=1,channel_sha256='a'*64,checkpoint_sha256='b'*64)))
+        os.environ['WA_PRIOR_RECEIPT']=sha(path.read_bytes())
         h.require_receipt(path,2,'a'*64)
+        with patch.dict(os.environ,WA_PRIOR_RECEIPT='c'*64),self.assertRaises(Refused):
+            h.require_receipt(path,2,'a'*64)
         for n, digest in [(2,'c'*64),(3,'a'*64)]:
             with self.assertRaises(Refused):
                 h.require_receipt(path,n,digest)
 
-    def test_checkpoint_script_create_only_and_roundtrip(self):
-        import subprocess
-        # Replace both network interfaces with local stubs, even on a real runner.
-        (self.root/'requests.py').write_text("""
-class Session:
-    def __enter__(self): return self
-    def __exit__(self,*args): pass
-    def get(self,url,**kw):
-        assert url=='mock' and not self.trust_env and not kw['allow_redirects']
-        return self
-    def json(self): return {'value':'test-only'}
-    status_code=200
-""")
-        aws = self.root/'aws'
-        aws.write_text("""#!/bin/bash
-set -eu
-test "$(cat "$AWS_WEB_IDENTITY_TOKEN_FILE")" = test-only
-test "$6" = 'sequence/1/pending.zip'
-case "$2" in
-  put-object)
-    [[ "$*" == *'--if-none-match *'* && "$*" == *'--checksum-sha256 '* ]]
-    test ! -e mock-store
-    cp pending.zip mock-store
-    echo fixture-version ;;
-  head-object) stat -c %s mock-store ;;
-  get-object) cp mock-store "${!#}" ;;
-  *) exit 1 ;;
-esac
-""")
-        aws.chmod(0o700)
-        env = dict(PATH=str(self.root)+':/usr/bin:/bin', PYTHONPATH=str(self.root),RUNNER_TEMP=str(self.root),
-                   WA_BUCKET='fixture', WA_OWNER='123456789012',GITHUB_RUN_ID='2',WA_SEQUENCE='1',
-                   ACTIONS_ID_TOKEN_REQUEST_URL='mock',ACTIONS_ID_TOKEN_REQUEST_TOKEN='test-only')
-        def run(action):
-            return subprocess.run(['bash',h.ROOT/'ops/checkpoint.sh',action,'pending'],cwd=self.root,env=env)
-        self.pending.write_bytes(b'fixture')
-        self.assertEqual(run('put').returncode,0)
-        self.assertNotEqual(run('put').returncode,0)
-        self.pending.unlink()
-        self.assertEqual(run('get').returncode,0)
-        self.assertEqual(self.pending.read_bytes(),b'fixture')
-        self.assertFalse(list(self.root.glob('oidc-*')))
+    def test_forged_change_list_cannot_skip_repeat(self):
+        self.fixture()
+        self.report['changed']=['atlas/index.json']
+        self.report.pop('repeat')
+        self.save()
+        with self.assertRaisesRegex(Refused,'plan mismatch'):
+            self.seal()
+        self.assertFalse(self.pending.exists())
+
+    def test_wrong_predecessor_or_adjusted_payload_is_rejected(self):
+        self.fixture()
+        self.report['payload_bytes']+=1
+        self.save()
+        with self.assertRaisesRegex(Refused,'plan mismatch'):
+            self.seal()
+        self.old['osm']='2026-12-13'
+        with self.assertRaisesRegex(Refused,'baseline'):
+            self.seal()
+
+    def test_real_signed_offer_to_client_before_channel(self):
+        import test_update as client
+        import update
+        self.fixture(components=client.fixture())
+        self.seal()
+        self.run_phase('stage',0)
+        self.assertIsNone(self.api.last)
+        http=client.HTTP()
+        http.opener=client.Origin()
+        http.opener.urls=self.api.downloads
+        ticket=self.api.downloads[p.BASE+'wa-1-database/initial.json']
+        report={}
+        root=self.root/'headunit'
+        with update.locked(root,self.pin):
+            with self.assertRaisesRegex(Refused,'approval'):
+                update.initial_install(root,self.pin,http,report,ticket)
+            self.assertFalse(http.opener.requests)
+            update.initial_install(root,self.pin,http,report,ticket,report['approval_required'])
+            self.assertEqual(report['status'],'staged')
+            self.assertEqual(http.received['payload'],report['payload_required'])
+            self.run_phase('finish')
+            self.assertEqual((root/'channel.json').read_bytes(),self.api.downloads[p.LATEST])
+
+    def test_adjusted_delta_stats_block_signing(self):
+        self.fixture()
+        self.report['delta_projection']['payload_bytes']=0
+        self.save()
+        with self.assertRaisesRegex(Refused,'delta binding'):
+            self.seal()
+
+    def test_no_storage_or_seed_environment_on_signer(self):
+        self.fixture()
+        for name in ('AWS_ACCESS_KEY_ID','BACKUP_AWS_SESSION_TOKEN','WA_SIGN_SEED',
+                     'WA_CONFIRM_TOKEN','GITHUB_ACTIONS','WA_REPO_METADATA_TOKEN'):
+            with patch.dict(os.environ,{name:'fixture'}),self.assertRaisesRegex(Refused,'separation'):
+                self.seal()
+            self.assertEqual(self.pipe.tell(),0)
+        self.assertFalse(self.pending.exists())
+
+    def test_source_mismatch_before_key_use(self):
+        self.fixture()
+        self.report['sources']['osm']['sha256']='c'*64
+        self.save()
+        with self.assertRaisesRegex(Refused,'source mismatch'):
+            self.seal()
+        self.assertEqual(self.pipe.tell(),0)
+
+    def test_precomputed_recovery_record_matches_confirmed_receipt(self):
+        self.fixture()
+        self.seal()
+        digest=sha(self.pending.read_bytes())
+        record=parse(h.recovery_record(self.pending,1,COMMIT,digest))
+        self.assertFalse(self.api.calls)
+        self.assertEqual(record['pending'],digest)
+        with self.assertRaises(Refused):
+            h.recovery_record(self.pending,1,COMMIT,'0'*64)
+        self.run_phase('stage',0)
+        result=self.run_phase('finish')
+        self.assertEqual(record['receipt'],sha(canonical(dict(sequence=1,commit=COMMIT,
+            checkpoint_sha256=digest,channel_sha256=sha(self.api.downloads[p.LATEST]),release=result))))
+
+    def test_expired_ticket_cannot_start_or_promote_a_draft(self):
+        self.fixture()
+        self.seal()
+        now=h.time.time()
+        with patch.object(p.time,'time',return_value=now+4000),self.assertRaisesRegex(RuntimeError,'expires'):
+            self.run_phase('stage',0)
+        self.assertFalse(self.api.drafts)
+        with patch.object(p.time,'time',side_effect=[now,now,now+4000]),self.assertRaisesRegex(RuntimeError,'expires'):
+            self.run_phase('stage',0)
+        self.assertFalse(self.api.patch_order)
+        with patch.object(p.time,'time',return_value=now+4000),self.assertRaisesRegex(RuntimeError,'expires'):
+            self.run_phase('stage',0)
+        self.assertFalse(self.api.patch_order)
+        self.run_phase('stage',0)
+        with patch.object(p.time,'time',return_value=now+4000):
+            self.run_phase('finish')
+            self.run_phase('confirm')
+
+    def test_offline_cli_checks_baseline_before_reading_pipe(self):
+        import sys
+        import types
+        self.fixture()
+        (self.root/'publisher.pub.hex').write_text(self.pin.hex())
+        baseline=canonical([self.old,None])
+        (self.root/'baseline.json').write_bytes(baseline)
+        pipe=io.BytesIO(self.key.private_bytes_raw())
+        os.environ.update(GITHUB_SHA=COMMIT,WA_APPROVED_COMMIT=COMMIT,WA_SEQUENCE='1',
+            GITHUB_REF_PROTECTED='true',GITHUB_REF='refs/heads/main',GITHUB_REPOSITORY=p.REPO,
+            GITHUB_EVENT_NAME='workflow_dispatch',WA_PIN_SHA256=sha(self.pin),RUNNER_TEMP=str(self.root),
+            WA_APPROVED_BASELINE='0'*64,WA_APPROVED_CANDIDATE=self.digest,
+            WA_INITIAL_UNTIL=str(int(h.time.time())+3600))
+        self.enterContext(patch.object(sys,'argv',['hosted.py','sign']))
+        self.enterContext(patch.object(sys,'stdin',types.SimpleNamespace(buffer=pipe)))
+        self.enterContext(patch.object(h,'ROOT',self.root))
+        self.enterContext(patch.object(h.os,'umask'))
+        git=self.enterContext(patch.object(h.subprocess,'check_output',side_effect=[COMMIT,b'']*2))
+        with self.assertRaisesRegex(Refused,'baseline'):
+            h.main()
+        self.assertEqual(pipe.tell(),0)
+        os.environ['WA_APPROVED_BASELINE']=sha(baseline)
+        h.main()
+        self.assertTrue(pipe.closed)
+        self.assertTrue(all(c.kwargs['stdin']==h.subprocess.DEVNULL for c in git.call_args_list))
+        self.assertEqual(parse((self.root/'recovery.json').read_bytes())['pending'],sha(self.pending.read_bytes()))
+        self.assertFalse(self.api.calls)
