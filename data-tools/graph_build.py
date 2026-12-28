@@ -1,7 +1,10 @@
 """Run both native builds with identical inputs, config, cwd and clean scratch."""
+from collections import Counter
 from pathlib import Path
 from hashlib import sha256
 import shutil
+
+from graph_diagnostics import header_class, restriction_analysis
 
 
 def build_graph(work, pbf, configure, destination, execute, *, expected_config=None):
@@ -55,8 +58,10 @@ def compare_snapshots(first, second, a, b):
     keys=sorted(k for k in a.keys() | b.keys() if a.get(k)!=b.get(k))
     exact=0
     header_only=[]
+    headers=Counter()
     for k in sorted(a.keys()&b.keys()):
         x,y=(Path(first)/k).read_bytes(),(Path(second)/k).read_bytes()
+        headers[header_class(x,y)] += 1
         if x==y:
             exact+=1
         elif a[k]==b[k] and len(header_only)<3:
@@ -72,6 +77,8 @@ def compare_snapshots(first, second, a, b):
         details[key]=dict(first_body_sha256=a[key],second_body_sha256=b[key],
                           first_raw_sha256=sha256(x).hexdigest(),second_raw_sha256=sha256(y).hexdigest(),
                           header=byte_differences(x[:272],y[:272]),
-                          body=byte_differences(x[272:],y[272:]))
-    return dict(header_only_samples=header_only,body_diagnostics=details,exact=exact, total=len(a.keys()|b.keys()), body_differences=keys,
+                          body=byte_differences(x[272:],y[272:]),
+                          restriction_analysis=restriction_analysis(x,y))
+    return dict(header_classes=dict(headers), header_only_samples=header_only,
+                body_diagnostics=details, exact=exact, total=len(a.keys()|b.keys()), body_differences=keys,
                 equal_bodies=len(a.keys()|b.keys())-len(keys))

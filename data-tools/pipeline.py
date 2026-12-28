@@ -16,7 +16,7 @@ import download_ga, upstream, regions, restore, qa
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT/'client'))
-import protocol, manifest, audit, tracks
+import protocol, manifest, audit, tracks, migration
 from graph_build import build_graph
 from atlas_identity import verified_atlas
 
@@ -117,13 +117,19 @@ def build(cache, work, old):
     qa.validate(target)
     desc=manifest.describe(feed,target)
     (work/'described.json').write_bytes(protocol.canonical(desc))
-    report=compare(old,desc)
+    report=compare(old,desc,pack=target/'pack')
     report['sources']=dict(osm=osm,ga=ga)
     report['baseline_sha256']=protocol.sha(protocol.canonical(old))
     report['baseline_sequence']=old.get('sequence')
     if prior is not None:
         verified_atlas(prior,old['files'])
         report['tracks']=tracks.compare(prior,target/'web/atlas')
+        starter = 'sequence' not in old
+        report['atlas_changes'] = migration.atlas_changes(
+            prior, target/'web/atlas', work/'roads' if starter else None)
+        if starter:
+            report['feature_starter_projection'] = migration.feature_projection(
+                feed/'objects', old['files'], desc['files'], report['changed'])
     else:
         report['tracks']='prior atlas unavailable'
         if any(k.startswith('atlas/') for k in report['changed']+report['removed']):
