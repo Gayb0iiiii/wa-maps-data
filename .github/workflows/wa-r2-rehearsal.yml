@@ -1,0 +1,32 @@
+# Future branch only. This file must be the sole diff above the reviewed R2 tree.
+name: WA synthetic R2 and first install
+on:
+  push:
+    branches: ['rehearsal/wa-r2-4e6c55d']
+permissions: {}
+jobs:
+  synthetic:
+    if: github.event.created && !github.event.deleted && github.ref == 'refs/heads/rehearsal/wa-r2-4e6c55d' && github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Verify reviewed parent tree using public Git
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
+          git fetch --depth=2 --no-tags origin "$GITHUB_SHA"
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$(git rev-parse FETCH_HEAD~1)"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse 'FETCH_HEAD~1^{tree}')" = 594351d9d8eb00f1620e01241ab32a9f2222816f
+          test "$(git diff --name-only FETCH_HEAD~1 FETCH_HEAD)" = .github/workflows/wa-r2-rehearsal.yml
+          git checkout -q --detach FETCH_HEAD~1
+      - name: Run offline fixtures only
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -B -c 'import cryptography,requests; print(cryptography.__version__)'
+          PYTHONPATH=data-tools /usr/bin/python3 -B -m unittest -v test_checkpoint test_hosted test_publish test_repair test_graph_build test_graph_diagnostics test_atlas_identity test_change_plan test_migration test_starter_archive test_object_delta
+          /usr/bin/python3 -B -m unittest discover -s client -v
+          git diff --quiet
