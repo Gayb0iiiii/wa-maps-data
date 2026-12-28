@@ -12,7 +12,7 @@ from change_plan import compare, signed_objects
 import object_delta
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'client'))
-from protocol import ASSET, canonical, check_files, sha, require, manifest, channel, verify_object
+from protocol import ASSET, COMMON, MIB, canonical, check_files, sha, require, manifest, channel, verify_object
 
 CREDITS=[
     '© OpenStreetMap contributors via Geofabrik. https://www.openstreetmap.org/copyright',
@@ -112,6 +112,76 @@ def envelope(value,sign):
     return canonical(dict(signed=value,signature=base64.b64encode(sign(canonical(value))).decode()))
 
 
+def watermarks(report):
+    sources=report['sources']
+    osm,ga=sources['osm'],sources['ga']
+    # The tiny pointer includes effective watermarks only. Full provenance is recorded separately.
+    return dict(osm={k:osm[k] for k in ('timestamp','sequence','sha256')},
+                ga={k:ga.get(k) for k in ('retrieved','sha256','survey_date','stale')},
+                dbca='unknown',main_roads='unknown')
+
+
+def layout(inv, prev, sources, commit, recipes):
+    """Share URL allocation and deduplication between projection and assembly."""
+    seq = prev.get('sequence', 0)+1
+    prior=signed_objects(prev)
+    by_raw={}
+    rows={}
+    for name,row in sorted(inv['files'].items()):
+        rec=dict(row)
+        key=rec['raw_sha256']
+        existing=prior.get(key) or by_raw.get(key)
+        if existing:
+            require(existing['raw_size']==rec['raw_size'],'inconsistent size')
+            for k in ('sha256','size','url','version'):rec[k]=existing[k]
+        else:
+            file=rec['sha256']+'.gz'
+            shard=len(by_raw)//800+1
+            rec.update(url=f'{ASSET}{seq}-{shard}/{file}',version=seq)
+            by_raw[key]=rec
+        rows[name]=rec
+    check_files(rows,seq)
+    common=dict(schema='wa-regions-v1',valhalla='3.9.3',sequence=seq,osm=inv['osm'],sources=sources)
+    body=dict(common,files=rows,graph=inv['graph'],commit=commit,attribution=CREDITS)
+    if recipes:
+        body['deltas'] = recipes
+    return body, by_raw
+
+
+def pointer(body, size, digest):
+    common = {k: body[k] for k in COMMON}
+    return dict(common, manifest_size=size, manifest_url=f"{ASSET}{body['sequence']}/manifest.json",
+                manifest_sha256=digest)
+
+
+def envelope_size(value):
+    # A 64-byte Ed25519 signature always takes 88 unescaped Base64 characters.
+    return len(canonical(dict(signed=value, signature=''))) + 88
+
+
+def account_transfer(inv, prev, report, recipes):
+    """Count response bodies for an uncached target manifest. No signatures or writes."""
+    if not report['changed'] and not report['removed']:
+        report['transfer'] = None
+        return
+    # Fixed-width identifiers give exact encoded lengths before the release commit is known.
+    body, _ = layout(inv, prev, watermarks(report), '0'*40, recipes)
+    target = envelope_size(body)
+    channel_bytes = envelope_size(pointer(body, target, '0'*64))
+    metadata = target + channel_bytes
+    total = metadata + report['payload_bytes']
+    report['transfer'] = dict(manifest_bytes=target, channel_bytes=channel_bytes,
+        ordinary_bytes=total, delta_bytes=metadata+report['delta_projection']['payload_bytes'],
+        fallback_bytes=metadata+report['fallback_payload_bytes'],
+        empty_cache_bytes=metadata+report['unique_target_bytes'])
+    if target > 8*MIB:
+        report['reasons'].append('oversized manifest')
+    if channel_bytes > 65536:
+        report['reasons'].append('oversized channel')
+    if total > 500_000_000:
+        report['reasons'].append('over 500 MB including metadata')
+
+
 def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, expected_deltas=None):
     """Called only by the private release runner after gates and change checks."""
     require(re.fullmatch('[0-9a-f]{40}',commit),'commit required')
@@ -126,39 +196,21 @@ def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, ex
         require(not report['reasons'], 'held delta plan')
         recipes, stats = object_delta.prepare(prev, inv, report, donors, feed)
         require(stats == expected_deltas, 'delta plan changed')
-    prior=signed_objects(prev)
-    by_raw={}
-    rows={}
+    body, by_raw = layout(inv, prev, sources, commit, recipes)
     (bundle/'objects').mkdir(parents=True)
-    for name,row in sorted(inv['files'].items()):
-        rec=dict(row)
-        key=rec['raw_sha256']
-        existing=prior.get(key) or by_raw.get(key)
-        if existing:
-            require(existing['raw_size']==rec['raw_size'],'inconsistent size')
-            for k in ('sha256','size','url','version'):rec[k]=existing[k]
-        else:
-            file=rec['sha256']+'.gz'
-            src=feed/'objects'/file
-            verify_object(src,rec)
-            shard=len(by_raw)//800+1
-            rec.update(url=f'{ASSET}{seq}-{shard}/{file}',version=seq)
-            by_raw[key]=rec
-            shutil.copyfile(src,bundle/'objects'/file)
-        rows[name]=rec
-    check_files(rows,seq)
-    common=dict(schema='wa-regions-v1',valhalla='3.9.3',sequence=seq,osm=inv['osm'],sources=sources)
-    body=dict(common,files=rows,graph=inv['graph'],commit=commit,attribution=CREDITS)
+    for rec in by_raw.values():
+        file=rec['sha256']+'.gz'
+        src=feed/'objects'/file
+        verify_object(src,rec)
+        shutil.copyfile(src,bundle/'objects'/file)
     if recipes:
-        body['deltas'] = recipes
         for recipe in recipes.values():
             patch = recipe['patch']
             file = patch['sha256']+'.gz'
             shutil.copyfile(feed/'objects'/file, bundle/'objects'/file)
             verify_object(bundle/'objects'/file, patch)
     target=envelope(body,sign)
-    ptr=envelope(dict(common,manifest_size=len(target),manifest_url=f'{ASSET}{seq}/manifest.json',
-                      manifest_sha256=sha(target)),sign)
+    ptr=envelope(pointer(body,len(target),sha(target)),sign)
     manifest(target,channel(ptr,public),public)
     (bundle/'manifest.json').write_bytes(target)
     (bundle/'channel.json').write_bytes(ptr)

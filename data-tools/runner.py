@@ -42,12 +42,7 @@ def sign_plan(cache,work,commit,public,key_path,old,prev_hash,report):
     key=Ed25519PrivateKey.from_private_bytes(key_path.read_bytes())
     check(key.public_key().public_bytes_raw()==public,'wrong signing key')
     check(identity()==commit,'checkout changed')
-    sources=report['sources']
-    osm,ga=sources['osm'],sources['ga']
-    # The tiny pointer includes effective watermarks only. Full provenance is recorded separately.
-    waters=dict(osm={k:osm[k] for k in ('timestamp','sequence','sha256')},
-                ga={k:ga.get(k) for k in ('retrieved','sha256','survey_date','stale')},
-                dbca='unknown',main_roads='unknown')
+    waters=manifest.watermarks(report)
     target=json.loads((work/'described.json').read_bytes())
     computed=pipeline.compare(old,target)
     check(all(v==report[k] for k,v in computed.items() if k!='reasons') and not computed['reasons'],'plan changed')

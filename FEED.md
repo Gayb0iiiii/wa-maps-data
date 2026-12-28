@@ -53,7 +53,7 @@ To reproduce the two fingerprints in change_plan.py, start with baseline-invento
 
 Both native builds use the identical configuration bytes, absolute verified PBF input, single-thread invocation and freshly recreated graph working directory. Neither graph is edited. The repeat result retains raw/body hashes and bounded byte-offset ranges for differing tile bodies, plus samples of header-only mismatches. The exact-byte requirement remains mandatory.
 
-The transfer estimate follows the actual immutable compressed digest selected by the manifest assembler, not just raw content equality. It reports unique compressed bytes by layer, logical files skipped and the fallback bytes if graph body reconstruction fails. Body reuse requires a same-key prior body fingerprint, equal raw length, a valid native-prefix hint and the exact candidate gzip selection. The client still independently verifies every target hash. These are projections for a fully verified predecessor cache, excluding metadata and transport overhead; the 500 MB ceiling applies before optional delta savings.
+The transfer estimate follows the actual immutable compressed digest selected by the manifest assembler, not just raw content equality. It reports unique compressed bytes by layer, logical files skipped and the fallback bytes if graph body reconstruction fails. Body reuse requires a same-key prior body fingerprint, equal raw length, a valid native-prefix hint and the exact candidate gzip selection. The client still independently verifies every target hash. These object counts assume a fully verified predecessor cache. The transfer check below adds the signed metadata before applying the 500 MB ceiling.
 
 For stable atlas identity and source-level comparisons, place a copy of the original starter's `web/atlas` directory at `<cache>/starter/atlas` (or use the previous signed generation's `<cache>/sequence-N/atlas`). Every file must match its existing inventory entry before use; missing or altered bytes do not create a new baseline. Named group inheritance requires unique identical original source membership and title. No grouping, geometry, restriction or provenance is discarded. If atlas components changed and the prior atlas bytes are unavailable, hold the candidate rather than silently stabilising against a different baseline. This deliberately requires provisioning the verified starter atlas on a persistent publisher; a clean hosted validator can still produce held-build diagnostics.
 
@@ -109,12 +109,25 @@ donors stop generation. Planning and assembly replay each offer against
 its full target and compare the plan digest before packaging. Patch assets
 are verified alongside the full objects in separate release shards.
 
-The report's `payload_bytes`, `fallback_payload_bytes`, churn counts and
-500 MB hold use the full-object plan after verified local reuse. The separate `delta_projection`
-gives whole bytes still needed, patch bytes, total payload, per-layer totals,
-missing donors, recipe count and digest, and incremental manifest bytes.
-It assumes a compatible verified predecessor without partial downloads.
-The table increment excludes normal channel and manifest traffic, retries
-and network overhead. The client counts actual metadata and payload response
-bodies, including interrupted transfers. Neither a smaller projection nor
-a successful reconstruction waives any gate.
+The report keeps object-only totals for comparison with earlier runs.
+`delta_projection` counts whole objects plus verified patches. Its recipe
+table is already part of the complete manifest and is counted once.
+
+For changed targets, `transfer` includes the complete signed channel and
+manifest response bodies. The validator uses the assembler's actual URL layout,
+canonical UTF-8 encoding and fixed Ed25519 signature length. It holds a plan
+above 500,000,000 bytes before any optional patch savings. The 64 KiB channel,
+8 MiB manifest, 128 MiB object, churn and consent limits still apply.
+
+| Field | Included after metadata |
+| --- | --- |
+| `ordinary_bytes` | Whole required objects after verified tile reconstruction |
+| `delta_bytes` | Same cache with eligible patches in place of whole objects |
+| `fallback_bytes` | Required whole objects without patches or tile reconstruction |
+| `empty_cache_bytes` | Every distinct ordinary object once |
+
+These estimates assume no partially downloaded files and an uncached target
+manifest. A null transfer means there is no changed target to publish.
+The client meters actual response bodies, including interruptions. Network
+headers, TLS framing, retries and cache damage depend on the connection and
+client state. No estimate grants download consent or authorises publication.
