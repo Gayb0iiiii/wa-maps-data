@@ -243,6 +243,249 @@ class Case(unittest.TestCase):
         self.assertEqual(activate(self.root,None,nullcontext(Reader()),True),"recovered")
         self.assertEqual(current(self.root), old)
 
+    def delta_fixture(self, fault=None):
+        import random
+        import struct
+        name = "tiles/2/000/316/545.gph"
+        self.components[name] = random.Random(2).randbytes(90000)
+        self.publish(1)
+        self.check(True, Reader())
+        old = self.digest
+        previous = {"files": self.files, "sequence":1}
+        self.components[name] = b"new-prefix" + self.components[name][16:]
+        self.publish(2)
+        # Independent wire fixture. The client needs no publisher modules.
+        entry = self.files[name]
+        stream = (b"WAD1"+struct.pack(">II", 0xffffffff, 10)+b"new-prefix"
+                  +struct.pack(">II", 16, 90000-16))
+        obj = gzip.compress(stream, compresslevel=5, mtime=0)
+        offer = dict(sha256=sha(obj), size=len(obj), raw_sha256=sha(stream),
+                     raw_size=len(stream), url=f"{ASSET}2-2/{sha(obj)}.gz")
+        base = {k:previous["files"][name][k] for k in ("sha256","size","raw_sha256","raw_size")}
+        recipe = dict(format="wa-copy-v1", base=base, patch=offer)
+        recipes = {entry["sha256"]:recipe}
+        self.origin.urls[offer["url"]] = obj
+        if fault == "url":
+            offer["url"] = "https://example.org/evil"
+        if fault == "raw":
+            entry["raw_sha256"] = "f"*64
+        if fault == "base":
+            recipe["base"]["sha256"] = "f"*64
+        if fault == "gzip":
+            self.origin.urls[offer["url"]] = bytes(offer["size"])
+        if fault == "damaged":
+            (self.root/"objects"/(recipe["base"]["sha256"]+".gz")).write_bytes(b"corrupted")
+        doc = parse(self.mdata)["signed"]
+        doc.update(deltas=recipes, files=self.files)
+        self.mdata = self.sign(doc)
+        self.digest = sha(self.mdata)
+        self.origin.urls[self.murl] = self.mdata
+        ptr = parse(self.origin.urls[CHANNEL])["signed"]
+        ptr.update(manifest_sha256=self.digest,manifest_size=len(self.mdata))
+        self.origin.urls[CHANNEL] = self.sign(ptr)
+        self.origin.requests.clear()
+        return name, old, entry, offer
+
+    def test_delta_interruption_meter_resume_and_health_rollback(self):
+        name, old, entry, offer = self.delta_fixture()
+        initial = (self.root/"current/pack"/name).read_bytes()
+        metadata = len(self.mdata)+len(self.origin.urls[CHANNEL])
+        with self.assertRaisesRegex(Refused, "metered"):
+            self.check(budget=metadata+offer["size"]-1)
+        self.assertEqual(self.http.received, {"metadata":metadata, "payload":0})
+        self.origin.cut = offer["url"]
+        with self.assertRaises(EOFError):
+            self.check()
+        cut = offer["size"]//2
+        self.assertEqual(self.http.received["payload"], cut)
+        self.assertEqual(current(self.root), old)
+        self.assertFalse((self.root/"objects"/(entry["sha256"]+".gz")).exists())
+        self.origin.cut = None
+        with self.assertRaisesRegex(Refused, "health"):
+            self.check(reader=Reader(bad=self.digest))
+        self.assertEqual(self.report["delta_objects"], 1)
+        self.assertEqual(self.report["payload_required"], offer["size"]-cut)
+        self.assertEqual(self.http.received["payload"], offer["size"]-cut)
+        self.assertEqual(self.origin.requests[-1], (offer["url"],cut))
+        self.assertEqual(current(self.root), old)
+        self.assertEqual((self.root/"current/pack"/name).read_bytes(),initial)
+        self.assertEqual((self.root/"objects"/(entry["sha256"]+".gz")).read_bytes(),
+                         self.origin.urls[entry["url"]])
+        self.check(offline=True, reader=Reader())
+        self.assertEqual((self.root/"current/pack"/name).read_bytes(), self.components[name])
+        self.assertEqual(self.http.received, {"metadata":0,"payload":0})
+
+    def test_corrupt_patch_prefix_restarts_and_counts_both_attempts(self):
+        name, old, entry, offer = self.delta_fixture()
+        self.origin.cut = offer["url"]
+        with self.assertRaises(EOFError):
+            self.check()
+        first = self.http.received["payload"]
+        part = self.root/"objects"/(offer["sha256"]+".delta.part")
+        self.assertEqual(part.stat().st_size,first)
+        part.write_bytes(bytes(first))
+        self.origin.cut = None
+        self.check()
+        self.assertEqual(self.origin.requests[-1],(offer["url"],0))
+        self.assertEqual(first+self.http.received["payload"],offer["size"]//2+offer["size"])
+        self.assertEqual(self.report["payload_required"],offer["size"])
+        self.assertEqual(current(self.root),old)
+        self.assertEqual((self.root/"generations"/self.digest/"pack"/name).read_bytes(),self.components[name])
+
+    def test_cached_verified_patch_after_restart_needs_no_body(self):
+        _, old, entry, offer = self.delta_fixture()
+        cached = self.root/"objects"/(offer["sha256"]+".delta.gz")
+        cached.write_bytes(self.origin.urls[offer["url"]])
+        self.check()
+        self.assertEqual(self.http.received["payload"],0)
+        self.assertEqual(self.report["payload_required"],0)
+        self.assertEqual(self.report["skipped_files"],len(self.files))
+        self.assertFalse(cached.exists())
+        self.assertEqual(current(self.root),old)
+        self.assertEqual((self.root/"objects"/(entry["sha256"]+".gz")).read_bytes(),
+                         self.origin.urls[entry["url"]])
+
+    def test_delta_wrong_donor_requires_original_full_consent(self):
+        _, old, entry, _ = self.delta_fixture("base")
+        with self.assertRaisesRegex(Refused, "approval"):
+            self.check()
+        self.assertEqual(self.report["payload_required"],entry["size"])
+        self.assertEqual(self.http.received["payload"],0)
+        self.assertEqual(current(self.root),old)
+
+    def test_delta_damaged_cache_is_not_a_donor(self):
+        _, old, entry, _ = self.delta_fixture("damaged")
+        with self.assertRaisesRegex(Refused, "approval"):
+            self.check()
+        self.assertEqual(self.report["payload_required"],entry["size"])
+        self.assertEqual(self.http.received["payload"],0)
+        self.assertEqual(current(self.root),old)
+
+    def test_delta_bad_url_refused_before_payload(self):
+        _, old, _, _ = self.delta_fixture("url")
+        with self.assertRaisesRegex(Refused, "binding"):
+            self.check()
+        self.assertEqual(self.http.received["payload"],0)
+        self.assertEqual(current(self.root),old)
+
+    def test_signed_deltas_reject_chains_and_conflicting_donors(self):
+        _, _, entry, _ = self.delta_fixture()
+        doc = parse(self.mdata)["signed"]
+        first = doc["deltas"][entry["sha256"]]
+        other = doc["files"]["atlas/index.json"]
+        data = gzip.compress(b"WAD1" + bytes.fromhex("0000000000000001"), mtime=0)
+        obj = dict(size=len(data), sha256=sha(data), raw_size=12,
+                   raw_sha256=sha(gzip.decompress(data)), url=f"{ASSET}2-2/{sha(data)}.gz")
+        second = dict(format="wa-copy-v1", base=first["base"].copy(), patch=obj)
+        doc["deltas"][other["sha256"]] = second
+
+        def checked():
+            body = self.sign(doc)
+            pointer = parse(self.origin.urls[CHANNEL])["signed"]
+            pointer.update(manifest_sha256=sha(body), manifest_size=len(body))
+            return manifest(body, channel(self.sign(pointer), self.key), self.key)
+
+        # Two logical paths can legitimately use the same exact predecessor.
+        self.assertEqual(checked()["deltas"], doc["deltas"])
+        for source, target in [(first, other), (second, entry)]:
+            peer = second if source is first else first
+            for binding in (peer["patch"], target):
+                with self.subTest(digest=binding["sha256"]):
+                    with patch.dict(source["base"], {k:binding[k] for k in source["base"]}):
+                        with self.assertRaises(Refused):
+                            checked()
+        with patch.dict(second["base"],raw_size=first["base"]["raw_size"]+1):
+            with self.assertRaises(Refused):
+                checked()
+
+    def test_delta_donor_can_be_a_consistent_unchanged_alias(self):
+        name, old, entry, _ = self.delta_fixture()
+        doc = parse(self.mdata)["signed"]
+        previous = parse((self.root/"generations"/old/"manifest.json").read_bytes())["signed"]
+        alias = doc["files"]["tiles/2/000/316/547.gph"] = previous["files"][name]
+        from protocol import check_deltas
+        check_deltas(doc["deltas"], doc["files"], 2)
+        self.assertEqual(alias["sha256"],doc["deltas"][entry["sha256"]]["base"]["sha256"])
+        alias["size"] += 1
+        with self.assertRaises(Refused):
+            check_deltas(doc["deltas"], doc["files"], 2)
+
+    def test_delta_uses_explicit_verified_seed_without_active_generation(self):
+        name, _, _, offer = self.delta_fixture()
+        clone = self.root.parent / "clone"
+        with locked(clone, self.key):
+            seed(clone, self.root)
+            http = HTTP()
+            http.opener = self.origin
+            report = {}
+            run(clone, self.key, http, report)
+            self.assertEqual((report["delta_objects"], http.received["payload"]), (1, offer["size"]))
+            self.assertEqual((clone/"generations"/self.digest/"pack"/name).read_bytes(),
+                             self.components[name])
+            self.assertIsNone(current(clone))
+
+    def test_delta_rechecks_donor_after_transfer_before_installation(self):
+        name, old, entry, offer = self.delta_fixture()
+        recipe = parse(self.mdata)["signed"]["deltas"][entry["sha256"]]
+        donor = self.root/"objects"/(recipe["base"]["sha256"]+".gz")
+        active = (self.root/"current/pack"/name).read_bytes()
+        original = self.origin.open
+
+        def changed(req, timeout):
+            response = original(req, timeout)
+            if req.full_url == offer["url"]:
+                donor.write_bytes(bytes(recipe["base"]["size"]))
+            return response
+
+        with patch.object(self.origin, "open", side_effect=changed):
+            with self.assertRaisesRegex(Refused, "SHA-256"):
+                self.check(reader=Reader())
+        self.assertEqual(self.http.received["payload"], offer["size"])
+        self.assertEqual(current(self.root), old)
+        self.assertEqual((self.root/"current/pack"/name).read_bytes(), active)
+        self.assertFalse((self.root/"objects"/(entry["sha256"]+".gz")).exists())
+        self.assertFalse((self.root/"generations"/self.digest).exists())
+
+    def test_delta_bad_transport_never_falls_through_to_full(self):
+        _, old, entry, offer = self.delta_fixture("gzip")
+        with self.assertRaisesRegex(Refused, "SHA-256"):
+            self.check()
+        self.assertEqual(self.http.received["payload"],offer["size"])
+        self.assertEqual(current(self.root),old)
+        with self.assertRaisesRegex(Refused, "approval"):
+            run(self.root,self.key,self.http,{},full_objects=True)
+        run(self.root,self.key,self.http,{},approval=f"{self.digest}:{entry['size']}",full_objects=True)
+        self.assertEqual(self.http.received["payload"],offer["size"]+entry["size"])
+
+    def test_delta_wrong_target_never_staged(self):
+        _, old, entry, offer = self.delta_fixture("raw")
+        with self.assertRaisesRegex(Refused, "target raw"):
+            self.check()
+        self.assertEqual(self.http.received["payload"],offer["size"])
+        self.assertFalse((self.root/"objects"/(entry["sha256"]+".gz")).exists())
+        self.assertFalse((self.root/"generations"/self.digest).exists())
+        self.assertEqual(current(self.root),old)
+
+    def test_aliases_count_one_body_and_two_logical_downloads(self):
+        self.check(True,Reader())
+        self.components["tiles/0/001/243.gph"] = self.components["tiles/0/001/244.gph"] = b"new"
+        self.publish(2)
+        self.check()
+        self.assertEqual(self.report["missing_objects"],1)
+        self.assertEqual(self.report["skipped_files"],len(self.files)-2)
+        self.assertEqual(self.http.received["payload"],self.files["tiles/0/001/243.gph"]["size"])
+
+    def test_nearly_complete_full_transfer_beats_delta(self):
+        _, _, entry, _ = self.delta_fixture()
+        path = self.root/"objects"/(entry["sha256"]+".part")
+        data = self.origin.urls[entry["url"]][:-1]
+        path.write_bytes(data)
+        atomic(path.with_suffix(".prefix"),canonical({"size":len(data),"sha256":sha(data)}))
+        self.check()
+        self.assertEqual(self.report["delta_objects"],0)
+        self.assertEqual(self.http.received["payload"],1)
+        self.assertEqual(self.origin.requests[-1],(entry["url"],len(data)))
+
     def test_shared_graph_body_from_active_and_seed(self):
         name = "tiles/2/000/316/545.gph"
         prior = self.components[name]

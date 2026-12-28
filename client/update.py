@@ -18,6 +18,7 @@ import time
 
 from cryptography.exceptions import InvalidSignature
 
+from object_patch import restore_object
 from activation import Supervisor, activate, current
 from protocol import (CHANNEL, HTTP, MIB, Refused, atomic, canonical, channel, check_common,
                       check_files, fsync_dir, manifest, parse, require, sha, verify, verify_object)
@@ -312,7 +313,53 @@ def stage(root, d, digest):
         fsync_dir(dest.parent)
 
 
-def run(root, key, http, report, approval=None, supervisor=None, offline=False):
+def delta_source(root, name, recipe, sources):
+    """Only use verified cached bytes of the same authenticated component."""
+    base = recipe["base"]
+    for _, files in sources:
+        row = files.get(name, {})
+        if all(row.get(k) == value for k, value in base.items()):
+            path = root / "objects" / (base["sha256"] + ".gz")
+            try:
+                verify_object(path, base)
+                return path
+            except (Refused, OSError, EOFError):
+                return None
+    return None
+
+
+def delta_transfer(root, name, recipe, sources, remaining):
+    donor = delta_source(root, name, recipe, sources)
+    if donor is None:
+        return None
+    patch = recipe["patch"]
+    path = root / "objects" / (patch["sha256"] + ".delta.gz")
+    if path.exists():
+        try:
+            verify_object(path, patch)
+            return path, patch, patch["size"], donor
+        except (Refused, OSError, EOFError):
+            path.unlink()
+    offset = prefix(path, patch)
+    if patch["size"]-offset < remaining:
+        return path, patch, offset, donor
+    return None
+
+
+def acquire_delta(target, entry, recipe, transfer, http):
+    path, patch, offset, donor = transfer
+    if offset != patch["size"]:
+        acquire(path, patch, offset, http)
+    # Recheck the donor after the request. Never patch an installed file in place.
+    data = restore_object(verify_object(donor, recipe["base"]), verify_object(path, patch), entry)
+    atomic(target, data)
+    verify_object(target, entry)
+    path.unlink()
+    for suffix in (".part", ".prefix"):
+        target.with_suffix(suffix).unlink(missing_ok=True)
+
+
+def run(root, key, http, report, approval=None, supervisor=None, offline=False, *, full_objects=False):
     require(not (root / "transaction.json").exists(), "recovery required")
     c, d = resolve(root, key, http, offline)
     digest = c["manifest_sha256"]
@@ -329,6 +376,8 @@ def run(root, key, http, report, approval=None, supervisor=None, offline=False):
         missing = []
         sources = None
         reconstructed = 0
+        patches = []
+        offers = {} if full_objects else d.get("deltas", {})
         for code, (name, entry) in unique.items():
             path = root / "objects" / (code + ".gz")
             if path.exists():
@@ -347,20 +396,37 @@ def run(root, key, http, report, approval=None, supervisor=None, offline=False):
                     verify_object(path, entry)
                     reconstructed += 1
                     continue
-            missing.append((path, entry, prefix(path, entry)))
-        size = sum(o["size"] - offset for _, o, offset in missing)
+            offset = prefix(path, entry)
+            if code in offers:
+                if sources is None:
+                    sources = list(local_sources(root, key))
+                choice = delta_transfer(root, name, offers[code], sources, entry["size"]-offset)
+                if choice is not None:
+                    patches.append((path, entry, offers[code], choice))
+                    continue
+            missing.append((path, entry, offset))
+        patch_bytes = sum(p["size"]-n for _, _, _, (_, p, n, _) in patches)
+        size = patch_bytes + sum(o["size"] - offset for _, o, offset in missing)
+        count = len(missing) + len(patches)
+        downloads = {o["sha256"] for _, o, _ in missing}
+        downloads.update(o["sha256"] for _, o, _, (_, p, n, _) in patches if n < p["size"])
+        skipped = sum(o["sha256"] not in downloads for o in d["files"].values())
         whole = sum(o["size"] for _, o in unique.values())
-        report.update(payload_required=size, skipped_files=len(d["files"])-len(missing),
-                      missing_objects=len(missing), total_compressed=whole,
+        report.update(payload_required=size, skipped_files=skipped,
+                      missing_objects=len(downloads), total_compressed=whole,
+                      delta_objects=len(patches), delta_bytes=patch_bytes,
                       reconstructed_tiles=reconstructed)
         # Only explicit consent bound to this manifest and remaining body bytes can override.
-        if size and (size*4 > whole or size > 64*MIB or len(missing) == len(unique)):
+        if size and (size*4 > whole or size > 64*MIB or count == len(unique)):
             report["approval_required"] = f"{digest}:{size}"
-            report["reason"] = ("no compatible cache" if len(missing) == len(unique)
+            report["reason"] = ("no compatible cache" if count == len(unique)
                                 else "more than 25 percent or 64 MiB missing")
             require(approval == report["approval_required"], "large transfer needs explicit approval")
         http.allow(size)
-        disk(root, size + 3*sum(o["raw_size"] for o in d["files"].values()))
+        extra = sum(entry["size"] for _, entry, _, _ in patches)
+        disk(root, size + extra + 3*sum(o["raw_size"] for o in d["files"].values()))
+        for path, entry, recipe, transfer in patches:
+            acquire_delta(path, entry, recipe, transfer, http)
         for path, entry, offset in missing:
             acquire(path, entry, offset, http)
     else:
@@ -375,6 +441,7 @@ def main():
     parser.add_argument("--public-key", required=True, type=Path)
     parser.add_argument("--supervisor", type=Path)
     parser.add_argument("--metered-bytes", type=int)
+    parser.add_argument("--full-objects", action="store_true", help="replan without optional delta downloads")
     parser.add_argument("--approve", help="explicit MANIFEST_SHA256:BYTES consent")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--seed", type=Path)
@@ -408,7 +475,7 @@ def main():
                     report.update(status="deferred", retry_epoch=last["after"])
                 else:
                     try:
-                        run(root, key, http, report, args.approve, supervisor)
+                        run(root, key, http, report, args.approve, supervisor, full_objects=args.full_objects)
                     except Exception:
                         fails = min(last["fails"]+1, 8)
                         atomic(delay, canonical({"after": int(time.time()) +

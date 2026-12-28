@@ -37,8 +37,14 @@ jobs:
         run: |
           python3 -m unittest discover -s data-tools -v
           python3 -m unittest discover -s client -v
+      - name: Verify commit-pinned starter archive and every inventoried atlas file
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 data-tools/starter_archive.py --cache "$RUNNER_TEMP/wa-cache"
       - name: Validate WA snapshot and regional build
         env:
           WA_REPO_METADATA_TOKEN: ${{ github.token }}
         run: |
           python3 data-tools/pipeline.py --cache "$RUNNER_TEMP/wa-cache"
+          test -d "$RUNNER_TEMP/wa-cache/starter/atlas"

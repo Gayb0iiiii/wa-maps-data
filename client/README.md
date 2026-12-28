@@ -67,3 +67,23 @@ Use `updater --offline` to check a cached signed generation without network acce
 No command here changes the existing app, device settings, personal records or live services. Integration, target ARM64 testing and actual anonymous download checks remain separate steps.
 
 Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI). See the accompanying LICENSE and NOTICE. Keep source attribution and licence information available with the maps.
+
+## Optional delta downloads
+
+Include `client/object_patch.py` with the updater. No additional client
+package is needed. Older v1 clients can continue using the full file table.
+The updater prefers verified cached data, then exact local tile reconstruction.
+It considers an authenticated patch only when its remaining bytes cost less
+than the remaining full transfer and the same component's donor is already
+verified. See [the feed specification](../FEED.md) for wire details.
+
+`delta_objects` counts selected recipes and `delta_bytes` counts their
+remaining body bytes. `missing_objects` counts distinct targets still needing
+a download. Verified patch prefixes resume independently of full objects.
+The updater reserves space for the reconstructed objects as well as the
+ordinary download, staging and recovery allowance.
+
+A corrupt patch or incompatible recompression stops that attempt before
+activation. A later check with `--full-objects` can replan without delta
+downloads, under the same metered budget and large-transfer approval rules.
+It never silently expands a failed patch request into a whole-object fetch.

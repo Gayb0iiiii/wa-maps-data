@@ -126,6 +126,56 @@ class PublishTests(unittest.TestCase):
     def invoke(self, old=None):
         return p.publish(self.root, old, COMMIT, self.key.public_key().public_bytes_raw())
 
+    def test_alternatives_are_rechecked_and_sharded_before_channel(self):
+        # Pure fixture. The fake origin intercepts all release and public reads.
+        import manifest
+        import object_delta
+        import random
+        import change_plan
+        from protocol import Refused
+
+        feed, prior = self.root/'feed', self.root/'prior'
+        def add(folder, raw):
+            data = gzip.compress(raw, compresslevel=5, mtime=0)
+            (folder/'objects').mkdir(parents=True, exist_ok=True)
+            (folder/'objects'/(p.sha(data)+'.gz')).write_bytes(data)
+            return dict(sha256=p.sha(data), size=len(data), raw_sha256=p.sha(raw),
+                        raw_size=len(raw), bounds=[117,-36,118,-35])
+        names = json.loads((self.root/'manifest.json').read_bytes())['signed']['files']
+        name = 'features/35-117.jsonl'
+        base = random.Random(9).randbytes(32000)
+        old = {'files':{k:add(prior, base if k==name else k.encode()) for k in names}}
+        inv = dict(graph={}, osm='2026-12-12',
+                   files={k:add(feed, b'changed'+base[7:] if k==name else k.encode()) for k in names})
+        report = change_plan.compare(old, inv)
+        recipes, projection = object_delta.prepare(old, inv, report, prior, feed)
+        self.assertEqual(projection['patches'], 1)
+        self.assertFalse(report['reasons'])
+        args = (inv, old, dict(test=True), COMMIT, feed)
+        with self.assertRaisesRegex(Refused, 'delta plan changed'):
+            manifest.assemble(*args, self.root/'fail', self.key.sign, self.key.public_key().public_bytes_raw(),
+                              donors=prior, expected_deltas=dict(projection, payload_bytes=0))
+        self.root = self.root/'bundle'
+        result = manifest.assemble(*args, self.root, self.key.sign, self.key.public_key().public_bytes_raw(),
+                                   donors=prior, expected_deltas=projection)
+        self.assertEqual(result['new_objects'],len(names)+1)
+        self.assertEqual(result['new_compressed_bytes'],
+                         sum(f.stat().st_size for f in (self.root/'objects').iterdir()))
+        doc = json.loads((self.root/'manifest.json').read_bytes())['signed']
+        self.assertEqual(doc['deltas'], recipes)
+        offer = next(iter(recipes.values()))['patch']
+        file = self.root/'objects'/(offer['sha256']+'.gz')
+        valid = file.read_bytes()
+        file.write_bytes(b'x'*len(valid))
+        with self.assertRaisesRegex(p.protocol.Refused, 'SHA-256'):
+            self.invoke()
+        self.assertFalse(self.github.calls)
+        file.write_bytes(valid)
+        self.invoke()
+        self.assertEqual(self.github.downloads[offer['url']], valid)
+        self.assertIn(doc['files'][name]['url'],self.github.downloads)
+        self.assertEqual(self.github.patch_order, ['wa-1-1','wa-1-2','wa-1','wa-1-channel'])
+
     def test_channel_last_and_reuse(self):
         result = self.invoke()
         self.assertEqual(result, p.WEB + 'tag/wa-1-channel')

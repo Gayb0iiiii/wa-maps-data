@@ -44,3 +44,73 @@ Map layer rows are stable-sorted before hashing. For JSON atlas comparisons sema
 The existing Perth automation is the only schedule. It may invoke the manual dispatch once on main or update build-request.json once per Perth date with the date and public source state to trigger the workflow through the push event. Do not do both. Keep every invocation free of secrets, user paths and device data. Inspect the actual run and its final log. Save effective public watermarks and comparison results in history. The job has read-only permissions, no credentials for signing or uploading and no persistent artifact storage. A fresh hosted runner must bootstrap a new server-side snapshot. The locked persistent runner can apply sequential verified diffs and retain a verified GA cache. On a fresh runner GA refresh failure blocks the build.
 
 Reject payload plans above 25 MiB, churn above 20 percent of all components, churn of more than 25 percent of a layer and more than five keys, or deletions above one percent and more than four keys. These are initial conservative publisher settings. A hold is a failure for publication. Inspect source changes, track provenance, graph determinism and byte counts. Large migrations also require separate explicit approval. No approval permits a corrupt or non-reproducible generation.
+
+## Repeat-build and transfer diagnostics
+
+Both native builds use the identical configuration bytes, absolute verified PBF input, single-thread invocation and freshly recreated graph working directory. Neither graph is edited. The repeat result retains raw/body hashes and bounded byte-offset ranges for differing tile bodies, plus samples of header-only mismatches. The exact-byte requirement remains mandatory.
+
+The transfer estimate follows the actual immutable compressed digest selected by the manifest assembler, not just raw content equality. It reports unique compressed bytes by layer, logical files skipped and the fallback bytes if graph body reconstruction fails. Body reuse requires a same-key prior body fingerprint, equal raw length, a valid native-prefix hint and the exact candidate gzip selection. The client still independently verifies every target hash. These are projections for a fully verified predecessor cache, excluding metadata and transport overhead; the 25 MiB gate is unchanged.
+
+For stable atlas identity and source-level comparisons, place a copy of the original starter's `web/atlas` directory at `<cache>/starter/atlas` (or use the previous signed generation's `<cache>/sequence-N/atlas`). Every file must match its existing inventory entry before use; missing or altered bytes do not create a new baseline. Named group inheritance requires unique identical original source membership and title. No grouping, geometry, restriction or provenance is discarded. If atlas components changed and the prior atlas bytes are unavailable, hold the candidate rather than silently stabilising against a different baseline. This deliberately requires provisioning the verified starter atlas on a persistent publisher; a clean hosted validator can still produce held-build diagnostics.
+
+The validator writes the full report to its external cache and emits changed/missing component hash and size records, per-layer payload totals and graph mismatch diagnostics in the workflow log. Logs remain available under the workflow's existing retention; no new upload action or credentials are needed. Preserve the report on the trusted persistent runner. Hosted temporary directories are still discarded.
+
+### Stable display identities
+
+Named components may inherit an earlier ID only on a unique match of title,
+kind and source membership. A shared multipart source also needs the same
+part multiset and owner count. A default name hash cannot take over a
+different component's ID. Guide-only references must retain their slug.
+
+An unnamed nearest-town key is computed from the area itself. A pure
+addition or deletion can leave that generated key in place only if it is
+canonical and unique on both sides, retains an unambiguous source, and
+no changed member moves between groups. Splits, merges, disjoint replacement
+and changed titles get no such exception. This keeps remote rows stable
+when a town gains one road. The index and every affected row are regenerated
+from the current records.
+
+For the background overview only, a verified predecessor's draw order can
+be retained if the complete typed road and place multisets match, including
+all duplicates. A changed record requires the current overview. No projection
+of narrower historical access, description or geometry fields enters the data.
+
+### Optional exact-object transfers
+
+An optional signed `deltas` map is keyed by final compressed SHA-256. The
+ordinary v1 file table remains complete. Every entry still has an immutable
+whole-object URL, both hashes and both lengths. A recipe contains a
+`wa-copy-v1` format marker, one same-component `base` with those four
+integrity fields, and one gzip `patch` object with its own four fields and
+a current-sequence immutable URL. The patch cannot reference other recipes.
+The client accepts only a cached donor that agrees with the sealed active
+manifest or an explicit verified seed. No donor is downloaded.
+
+After gzip verification, the stream starts with ASCII `WAD1`. Each operation
+is a pair of unsigned 32-bit big-endian integers giving donor offset and
+nonzero byte count. Offset `0xffffffff` is followed by that many literal
+bytes. Copies read only the original raw donor. The decoder consumes every
+byte and permits at most 1,048,576 operations. The 128 MiB raw and compressed
+object bounds, 8 MiB signed manifest limit and 800-asset shard limit still apply.
+Reconstruction must reproduce the complete target, including native headers,
+and its exact level-5 gzip with zero mtime. The final object goes through the
+ordinary integrity, staging, reader health and recovery paths.
+
+The generator uses content-defined chunks, coalesces adjacent copies, and
+requires a net saving after recipe overhead. It uses verified cached objects
+in `<cache>/starter/objects` or `<cache>/sequence-N/objects`. For an atlas
+file it can also use the verified raw predecessor if exact recompression
+matches the inventory. Missing donors receive no credit. Present corrupted
+donors stop generation. Planning and assembly replay each offer against
+its full target and compare the plan digest before packaging. Patch assets
+are verified alongside the full objects in separate release shards.
+
+The report's `payload_bytes`, `fallback_payload_bytes`, churn counts and
+25 MiB hold retain their original definitions. The separate `delta_projection`
+gives whole bytes still needed, patch bytes, total payload, per-layer totals,
+missing donors, recipe count and digest, and incremental manifest bytes.
+It assumes a compatible verified predecessor without partial downloads.
+The table increment excludes normal channel and manifest traffic, retries
+and network overhead. The client counts actual metadata and payload response
+bodies, including interrupted transfers. Neither a smaller projection nor
+a successful reconstruction waives any gate.

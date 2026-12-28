@@ -52,7 +52,9 @@ def sign_plan(cache,work,commit,public,key_path,old,prev_hash,report):
     computed=pipeline.compare(old,target)
     check(all(v==report[k] for k,v in computed.items() if k!='reasons') and not computed['reasons'],'plan changed')
     bundle=work/'bundle'
-    result=manifest.assemble(target,old,waters,commit,work/'feed',bundle,key.sign,public)
+    donors=cache/('sequence-'+str(old['sequence']) if 'sequence' in old else 'starter')
+    result=manifest.assemble(target,old,waters,commit,work/'feed',bundle,key.sign,public,
+                             donors=donors,expected_deltas=report['delta_projection'])
     (bundle/'predecessor.json').write_bytes(protocol.canonical({'sha256':prev_hash,'commit':commit}))
     (bundle/'audit.json').write_bytes(protocol.canonical(report))
     shutil.copytree(work/'restored/web/atlas',bundle/'atlas')

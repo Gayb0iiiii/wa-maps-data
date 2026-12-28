@@ -1,6 +1,5 @@
 """Single-flight, temporary, read-only build. No signing credentials are used here."""
 import argparse
-from collections import Counter
 from contextlib import contextmanager
 import fcntl
 import json
@@ -17,33 +16,12 @@ import download_ga, upstream, regions, restore, qa
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT/'client'))
-import protocol, manifest, audit, tracks
+import protocol, manifest, audit, tracks, migration, object_delta
+from graph_build import build_graph
+from atlas_identity import verified_atlas
 
 
-def compare(old, new):
-    a, b = old['files'], new['files']
-    changes = sorted(k for k, v in b.items() if a.get(k, {}).get('raw_sha256') != v['raw_sha256'])
-    removed = sorted(a.keys() - b.keys())
-    have = {v['raw_sha256'] for v in a.values()}
-    local = {k for k in changes if k.startswith('tiles/') and 'reuse_body' in b[k]
-             and b[k]['reuse_body']['body_sha256']==a.get(k,{}).get('semantic_sha256')}
-    need = {v['raw_sha256']:v['size'] for k,v in b.items()
-            if k not in local and v['raw_sha256'] not in have}
-    relevant = [k for k in changes if k not in local]
-    counts = Counter(k.split('/')[0] for k in relevant + removed)
-    prior = Counter(k.split('/')[0] for k in a)
-    reasons = []
-    if not a or not b: reasons.append('empty generation')
-    if sum(need.values()) > 25 * 1024**2: reasons.append('over 25 MiB')
-    if len(relevant) + len(removed) > .20 * len(a): reasons.append('statewide component churn')
-    for layer, count in counts.items():
-        if count > max(5, prior[layer]*.25): reasons.append(layer + ' churn')
-    if len(removed) > max(4, len(a)*.01): reasons.append('unexpected deletions')
-    return dict(changed=changes, removed=removed, by_layer=dict(counts), reasons=reasons,
-                payload_bytes=sum(need.values()), objects=len(need), local_tiles=len(local),
-                skipped_files=len(b)-len(need), raw_changed=len(changes),
-                equivalent=sum(b[k].get('semantic_sha256')==a.get(k,{}).get('semantic_sha256')
-                               and 'semantic_sha256' in b[k] for k in changes))
+from change_plan import compare
 
 
 def previous(public=None):
@@ -74,7 +52,11 @@ def previous(public=None):
     if lookup('/releases?per_page=1')==[]:
         base=json.loads((ROOT/'baseline-inventory.json').read_bytes())
         bodies=json.loads((ROOT/'history/baseline-tile-bodies.json').read_bytes())
+        protocol.check_files(base['files'])
+        qa.check(set(bodies)=={k[6:] for k in base['files'] if k.startswith('tiles/')},
+                 'incomplete starter graph body inventory')
         for path,body in bodies.items():
+            qa.check(protocol.HASH.fullmatch(body),'invalid starter graph body hash')
             base['files']['tiles/'+path]['semantic_sha256']=body
         return base,None
     qa.check(public is not None,'Existing releases require a pinned verification key')
@@ -91,6 +73,14 @@ def execute(args, cwd, timeout=1800):
     subprocess.run(list(map(str,args)), cwd=cwd,check=True,timeout=timeout)
 
 
+def graph_config(tiles):
+    import valhalla
+    config = valhalla.get_config(tile_dir=str(tiles), tile_extract='')
+    qa.check(config['mjolnir']['tile_dir'] == str(tiles) and config['mjolnir']['tile_extract'] == '',
+             'unexpected native graph output path')
+    return protocol.canonical(config)
+
+
 def build(cache, work, old):
     qa.check(sys.version_info[:2]==(3,12) and importlib.metadata.version('pyvalhalla')=='3.9.3','incompatible runtime')
     qa.check(shutil.disk_usage(work).free>5*1024**3, 'building requires 5 GiB free')
@@ -102,11 +92,22 @@ def build(cache, work, old):
         qa.check(osm['timestamp']>=old['sources']['osm']['timestamp'],'source rollback')
     pbf=cache/'osm/wa.osm.pbf'
     execute(['bash',HERE/'core.sh',pbf,osm['timestamp'][:10]],work)
+    config_bytes=build_graph(work,pbf,graph_config,work/'pack/tiles',execute)
     qa.check(upstream.sha_file(pbf)==osm['sha256'],'base changed during build')
     for part in ('geo','gaids'):
         (work/part).symlink_to(ga_root/part)
     (work/'web').mkdir()
-    execute([sys.executable,HERE/'catalogue.py','pack/map.db','web/atlas'],work)
+    # Optional baseline bytes are not a new comparison baseline. Verify them
+    # against the existing starter inventory or signed predecessor first.
+    donors=cache/('sequence-'+str(old['sequence']) if 'sequence' in old else 'starter')
+    prior=donors/'atlas'
+    atlas_args=[sys.executable,HERE/'catalogue.py','pack/map.db','web/atlas']
+    if prior.exists() or prior.is_symlink():
+        verified_atlas(prior,old['files'])
+        atlas_args.append(prior)
+    else:
+        prior=None
+    execute(atlas_args,work)
     qa.check(download_ga.digest(ga_root)==ga['sha256'],'GA data changed during build')
     feed=work/'feed'
     regions.build(work,feed)
@@ -117,27 +118,31 @@ def build(cache, work, old):
     qa.validate(target)
     desc=manifest.describe(feed,target)
     (work/'described.json').write_bytes(protocol.canonical(desc))
-    report=compare(old,desc)
+    report=compare(old,desc,pack=target/'pack')
+    # Measure verified transport separately, retaining the whole-object gate.
+    _, report['delta_projection'] = object_delta.prepare(old, desc, report, donors, feed)
     report['sources']=dict(osm=osm,ga=ga)
-    if 'sequence' in old:
-        prior=cache/('sequence-'+str(old['sequence']))/'atlas'
-        if prior.is_dir():
-            # Verify the historical atlas against the previous signed manifest.
-            for k,v in old['files'].items():
-                if k.startswith('atlas/'):
-                    qa.check(upstream.sha_file(prior/Path(k).name)==v['raw_sha256'],'old atlas cache changed')
-            report['tracks']=tracks.compare(prior,target/'web/atlas')
-        else:
-            report['tracks']='prior atlas unavailable'
+    report['baseline_sha256']=protocol.sha(protocol.canonical(old))
+    report['baseline_sequence']=old.get('sequence')
+    if prior is not None:
+        verified_atlas(prior,old['files'])
+        report['tracks']=tracks.compare(prior,target/'web/atlas')
+        starter = 'sequence' not in old
+        report['atlas_changes'] = migration.atlas_changes(
+            prior, target/'web/atlas', work/'roads' if starter else None)
+        if starter:
+            report['feature_starter_projection'] = migration.feature_projection(
+                feed/'objects', old['files'], desc['files'], report['changed'])
+    else:
+        report['tracks']='prior atlas unavailable'
+        if any(k.startswith('atlas/') for k in report['changed']+report['removed']):
+            report['reasons'].append('prior atlas bytes unavailable for identity stabilization')
     if any(k.startswith('tiles/') for k in report['changed']+report['removed']):
         # Build twice from the exact same input. A different graph is never promoted.
         again=work/'repeat'
-        (again/'tiles').mkdir(parents=True)
-        config=json.loads((work/'build.json').read_bytes())
-        config['mjolnir']['tile_dir']=str(again/'tiles')
-        (again/'build.json').write_text(json.dumps(config))
-        execute(['valhalla_build_tiles','-c','build.json','-j','1',pbf],again)
-        result=audit.repeat(target/'pack/tiles',again/'tiles')
+        build_graph(work,pbf,graph_config,again,execute,expected_config=config_bytes)
+        result=audit.repeat(target/'pack/tiles',again)
+        result['config_sha256']=protocol.sha(config_bytes)
         report['repeat']=result
         if result['exact']!=result['total']:
             report['reasons'].append('non-reproducible routing graph')
@@ -172,10 +177,15 @@ def main():
         print('Prior signed release',old.get('sequence','none, comparing to starter baseline'),flush=True)
         report=build(cache,work,old)
         report['previous_channel_sha256']=predecessor
-        summary={k:v for k,v in report.items() if k not in ('changed','removed','sources')}
+        summary={k:v for k,v in report.items() if k not in ('changed','removed','sources','component_diagnostics')}
         summary.update(changed_files=len(report['changed']),removed_files=len(report['removed']))
         print(json.dumps(summary,sort_keys=True),flush=True)
         (cache/'report.json').write_text(json.dumps(report,sort_keys=True))
+        # Hosted job logs outlive RUNNER_TEMP. Keep per-component evidence without
+        # payloads, secrets, or a new artifact-upload dependency.
+        for name, detail in report['component_diagnostics'].items():
+            if detail['transfer'] != 'local-body':
+                print('COMPONENT '+json.dumps(dict(path=name,**detail),sort_keys=True),flush=True)
         if os.getenv('GITHUB_STEP_SUMMARY'):
             with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as fp:
                 fp.write('## Unpublished candidate\n\n' + json.dumps(summary,sort_keys=True)+'\n')

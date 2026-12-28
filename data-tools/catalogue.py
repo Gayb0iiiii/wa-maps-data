@@ -24,6 +24,7 @@ from scipy.spatial import cKDTree
 from shapely.geometry import LineString, MultiLineString, Point
 
 from extract import INFO, NAMES, selected
+from atlas_identity import overview_order, stabilize
 
 CURATED = {
     "Kidson Track": "WAPET Road", "Gibb River Road": "GRR", "Canning Stock Route": "CSR",
@@ -210,7 +211,7 @@ def evidence(g, alias, source, uid, tag, at, confidence):
         g["evidence"].append(item)
 
 
-def build(database, dest):
+def build(database, dest, prior=None):
     dest.mkdir(parents=True, exist_ok=True)
     if any(dest.iterdir()):
         raise ValueError("atlas destination must be empty")
@@ -311,13 +312,15 @@ def build(database, dest):
         if len(keys) > 1:
             for key in keys:
                 groups[key]["ambiguous"] = True
+    if prior is not None:
+        stabilize(groups, chunks, prior)
     if len({g["id"] for g in groups.values()}) != len(groups):
         raise ValueError("group id collision")
     def dump(key, data):
         (dest / (key + ".json")).write_text(encode(data), encoding="utf-8")
     for tile, rows in chunks.items():
         dump(tile, sorted(rows))
-    dump("overview", dict(roads=sorted(roads), places=places))
+    dump("overview", overview_order(dict(roads=sorted(roads), places=places), prior))
     dump("index", dict(groups=[groups[k] for k in sorted(groups)], tiles=dict(sorted(bounds.items())),
                        sources=sources, defaultAccess="unknown", closureStatus="unknown",
                        overlayOnly=True, quarantine=quarantine, unnamedGrouping="nearest town",
@@ -326,4 +329,4 @@ def build(database, dest):
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]), Path(sys.argv[2]))
+    build(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]) if len(sys.argv)==4 else None)

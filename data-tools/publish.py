@@ -305,7 +305,9 @@ def publish(bundle: Path, expected_previous_sha256: str | None, commit: str, pub
     require(manifest['files'] and not (bundle / 'objects').is_symlink(), 'Missing files or link')
     shards = defaultdict(dict)
     reused = set()
-    for row in manifest['files'].values():
+    assets = list(manifest['files'].values())
+    assets.extend(recipe['patch'] for recipe in manifest.get('deltas', {}).values())
+    for row in assets:
         url, digest, size = row['url'], row['sha256'], row['size']
         require(HASH.fullmatch(digest) and type(size) is int and 0 < size <= MAX_OBJECT, 'Bad object')
         name = digest + '.gz'

@@ -114,12 +114,46 @@ def check_files(files, sequence=None):
     require(sum(v["raw_size"] for v in files.values()) <= 4096*MIB, "generation too large")
 
 
+def check_deltas(deltas, files, sequence):
+    """Optional signed alternatives. Every target still needs its ordinary v1 URL."""
+    targets = {v["sha256"]: v for v in files.values()}
+    require(isinstance(deltas, dict) and len(deltas) <= len(targets), "invalid delta table")
+    patches = set()
+    donors = {}
+    fields = {"sha256", "raw_sha256", "size", "raw_size"}
+    for code, recipe in deltas.items():
+        require(code in targets and isinstance(recipe, dict)
+                and set(recipe) == {"format", "base", "patch"}
+                and recipe["format"] == "wa-copy-v1", "unknown delta target or format")
+        base, patch = recipe["base"], recipe["patch"]
+        for obj, keys in ((base, fields), (patch, fields | {"url"})):
+            require(isinstance(obj, dict) and set(obj) == keys and
+                    all(isinstance(obj[k], str) and HASH.fullmatch(obj[k])
+                        for k in ("sha256", "raw_sha256")) and
+                    all(integer(obj[k], 128*MIB) for k in ("size", "raw_size")),
+                    "invalid delta object")
+        # One exact predecessor may also be an unchanged ordinary file. Never
+        # depend on another recipe's output, even when it precedes us in JSON.
+        donor = base["sha256"]
+        known = donors.setdefault(donor, targets.get(donor, base))
+        require(donor not in deltas and all(known[k] == base[k] for k in fields),
+                "chained or conflicting delta donor")
+        digest = patch["sha256"]
+        require(digest not in targets and digest not in patches
+                and patch["size"] < targets[code]["size"] and isinstance(patch["url"], str)
+                and re.fullmatch(re.escape(f"{ASSET}{sequence}-") + r"[1-9][0-9]{0,5}/"
+                                 + digest + r"\.gz", patch["url"]), "invalid delta binding")
+        patches.add(digest)
+    require(patches.isdisjoint(donors), "delta patch used as donor")
+
+
 def manifest(data, c, key):
     require(len(data) == c["manifest_size"] and sha(data) == c["manifest_sha256"],
             "manifest size or hash mismatch")
     d = verify(data, key)
     require(all(canonical(d[k]) == canonical(c[k]) for k in COMMON), "incompatible manifest")
     check_files(d["files"], c["sequence"])
+    check_deltas(d.get("deltas", {}), d["files"], c["sequence"])
     return d
 
 

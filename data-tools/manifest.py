@@ -8,8 +8,8 @@ import sys
 import re
 import shutil
 
-from valhalla import _valhalla as native
-from shapely import from_wkb
+from change_plan import compare, signed_objects
+import object_delta
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'client'))
 from protocol import ASSET, canonical, check_files, sha, require, manifest, channel, verify_object
@@ -24,6 +24,7 @@ CREDITS=[
 
 
 def graph_details(path, build_id):
+    from valhalla import _valhalla as native
     data=path.read_bytes()
     h=native.GraphTileHeader.from_bytes(data)
     offset=h.byte_size()
@@ -42,6 +43,7 @@ def graph_details(path, build_id):
 
 
 def spatial(raw,layer):
+    from shapely import from_wkb
     w,s,e,n=180.,90.,-180.,-90.
     for line in raw.splitlines():
         row=json.loads(line)
@@ -63,6 +65,7 @@ def spatial(raw,layer):
 
 
 def describe(feed,stage):
+    from valhalla import _valhalla as native
     inv=json.loads((feed/'inventory.json').read_bytes())
     check_files(inv['files'])
     tiles=stage/'pack/tiles'
@@ -109,12 +112,21 @@ def envelope(value,sign):
     return canonical(dict(signed=value,signature=base64.b64encode(sign(canonical(value))).decode()))
 
 
-def assemble(inv,prev,sources,commit,feed,bundle,sign,public):
+def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, expected_deltas=None):
     """Called only by the private release runner after gates and change checks."""
     require(re.fullmatch('[0-9a-f]{40}',commit),'commit required')
     check_files(inv['files'])
     seq=prev.get('sequence',0)+1
-    prior={v['raw_sha256']:v for v in prev['files'].values() if 'url' in v}
+    require((donors is None) == (expected_deltas is None),'incomplete delta plan')
+    recipes = {}
+    if donors is not None:
+        # Recompute from authenticated full inputs immediately before assembly.
+        # No recipe can replace the ordinary comparison or waive a hold.
+        report = compare(prev, inv)
+        require(not report['reasons'], 'held delta plan')
+        recipes, stats = object_delta.prepare(prev, inv, report, donors, feed)
+        require(stats == expected_deltas, 'delta plan changed')
+    prior=signed_objects(prev)
     by_raw={}
     rows={}
     (bundle/'objects').mkdir(parents=True)
@@ -136,11 +148,21 @@ def assemble(inv,prev,sources,commit,feed,bundle,sign,public):
         rows[name]=rec
     check_files(rows,seq)
     common=dict(schema='wa-regions-v1',valhalla='3.9.3',sequence=seq,osm=inv['osm'],sources=sources)
-    target=envelope(dict(common,files=rows,graph=inv['graph'],commit=commit,attribution=CREDITS),sign)
+    body=dict(common,files=rows,graph=inv['graph'],commit=commit,attribution=CREDITS)
+    if recipes:
+        body['deltas'] = recipes
+        for recipe in recipes.values():
+            patch = recipe['patch']
+            file = patch['sha256']+'.gz'
+            shutil.copyfile(feed/'objects'/file, bundle/'objects'/file)
+            verify_object(bundle/'objects'/file, patch)
+    target=envelope(body,sign)
     ptr=envelope(dict(common,manifest_size=len(target),manifest_url=f'{ASSET}{seq}/manifest.json',
                       manifest_sha256=sha(target)),sign)
     manifest(target,channel(ptr,public),public)
     (bundle/'manifest.json').write_bytes(target)
     (bundle/'channel.json').write_bytes(ptr)
     return dict(sequence=seq,manifest_bytes=len(target),pointer_bytes=len(ptr),
-                new_objects=len(by_raw),new_compressed_bytes=sum(v['size'] for v in by_raw.values()))
+                new_objects=len(by_raw)+len(recipes),
+                new_compressed_bytes=(sum(v['size'] for v in by_raw.values())+
+                                      sum(r['patch']['size'] for r in recipes.values())))

@@ -3,6 +3,7 @@ from pathlib import Path
 from valhalla import _valhalla as native
 from manifest import graph_details
 from qa import check
+from graph_build import compare_snapshots
 
 
 def snapshot(folder):
@@ -20,7 +21,4 @@ def snapshot(folder):
 
 def repeat(first,second):
     a,b=snapshot(first),snapshot(second)
-    keys=sorted(k for k in a.keys() | b.keys() if a.get(k)!=b.get(k))
-    exact=sum((Path(first)/k).read_bytes()==(Path(second)/k).read_bytes() for k in a.keys()&b.keys())
-    return dict(exact=exact, total=len(a.keys()|b.keys()), body_differences=keys,
-                equal_bodies=len(a.keys()|b.keys())-len(keys))
+    return compare_snapshots(first,second,a,b)
