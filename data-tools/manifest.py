@@ -166,6 +166,7 @@ def account_transfer(inv, prev, report, recipes):
         return
     # Fixed-width identifiers give exact encoded lengths before the release commit is known.
     body, _ = layout(inv, prev, watermarks(report), '0'*40, recipes)
+    body.update(audit_sha256='0'*64, previous_channel_sha256='0'*64 if 'sequence' in prev else None)
     target = envelope_size(body)
     channel_bytes = envelope_size(pointer(body, target, '0'*64))
     metadata = target + channel_bytes
@@ -182,11 +183,10 @@ def account_transfer(inv, prev, report, recipes):
         report['reasons'].append('over 500 MB including metadata')
 
 
-def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, expected_deltas=None):
+def plan(inv,prev,sources,commit,feed,bundle, *, donors=None, expected_deltas=None):
     """Called only by the private release runner after gates and change checks."""
     require(re.fullmatch('[0-9a-f]{40}',commit),'commit required')
     check_files(inv['files'])
-    seq=prev.get('sequence',0)+1
     require((donors is None) == (expected_deltas is None),'incomplete delta plan')
     recipes = {}
     if donors is not None:
@@ -209,12 +209,24 @@ def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, ex
             file = patch['sha256']+'.gz'
             shutil.copyfile(feed/'objects'/file, bundle/'objects'/file)
             verify_object(bundle/'objects'/file, patch)
+    return body
+
+
+def seal(body,bundle,sign,public):
+    seq=body['sequence']
+    rows={r['sha256']:r for r in body['files'].values() if r['version']==seq}
+    recipes=body.get('deltas',{})
     target=envelope(body,sign)
     ptr=envelope(pointer(body,len(target),sha(target)),sign)
     manifest(target,channel(ptr,public),public)
     (bundle/'manifest.json').write_bytes(target)
     (bundle/'channel.json').write_bytes(ptr)
     return dict(sequence=seq,manifest_bytes=len(target),pointer_bytes=len(ptr),
-                new_objects=len(by_raw)+len(recipes),
-                new_compressed_bytes=(sum(v['size'] for v in by_raw.values())+
+                new_objects=len(rows)+len(recipes),
+                new_compressed_bytes=(sum(v['size'] for v in rows.values())+
                                       sum(r['patch']['size'] for r in recipes.values())))
+
+
+def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, expected_deltas=None):
+    body=plan(inv,prev,sources,commit,feed,bundle,donors=donors,expected_deltas=expected_deltas)
+    return seal(body,bundle,sign,public)

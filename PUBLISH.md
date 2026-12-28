@@ -1,5 +1,7 @@
 # Publishing to GitHub Releases
 
+**Hosted implementation under review.** Follow [the commissioning checklist](ops/COMMISSIONING.md) for the proposed isolated cloud service. The direct runner described below is historical. Do not deploy it as a public workflow or supply it with production signing credentials.
+
 This is a staged backend for an **authorised external runner**. No production publication has been verified. The offline tests use an in-memory GitHub stand-in. Keep credentials out of Actions validation jobs, untrusted checkouts and clients.
 
 ## Access and deployment

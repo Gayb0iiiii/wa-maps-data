@@ -43,7 +43,7 @@ JSON output reports observed metadata and payload bytes, the target digest, skip
 
 - The fixed channel is `https://github.com/Gayb0iiiii/wa-maps-data/releases/latest/download/channel.json`. Both envelopes use standard base64 Ed25519 signatures over the UTF-8 encoded signed object, with sorted keys and no whitespace. See `protocol.py` for the exact canonical JSON form. Mobile implementations must reproduce the publisher's number rendering, Unicode and escaping rules. Duplicate keys are rejected. Check the complete manifest envelope against the signed length and SHA-256 before parsing it. Sequence numbers must increase or repeat an identical signed channel.
 - The schema is `wa-regions-v1` with Valhalla 3.9.3. The complete manifest defines deletions. The client only accepts the regional, atlas and tile paths supported by this layout. Only immutable release URLs in the specified repository are valid source URLs. HTTPS redirects are limited to that release path and GitHub's designated asset hosts. The HTTP client supplies no credentials.
-- Resume uses a locally recorded SHA-256 prefix receipt. It detects local changes. A prefix remains untrusted until the complete compressed and raw hashes match the signed metadata. A resume request requires 206 with the exact remaining range and size. A 200 response is closed unread. Objects are individual gzip files. No statewide archive or downloaded executable is used.
+- Resume uses a locally recorded SHA-256 prefix receipt. It detects local changes. A prefix remains untrusted until the complete compressed and raw hashes match the signed metadata. A resume request requires 206 with the exact remaining range and size. A 200 response is closed unread. Ordinary updates use individual gzip objects. Only the optional first-install mode accepts a statewide ZIP. The updater never runs downloaded code.
 - The client preflights free disk for the missing bytes, three times the target raw size and a 64 MiB reserve. Assembly always starts in a fresh directory. The SQLite integrity check, feature index counts, Albany search and atlas coverage must pass before staging is sealed. Navigation and map-specific QA remain publisher and reader responsibilities. Readers use `current/pack`, `current/web/atlas` and the signed `current/manifest.json` together. Read attribution and source dates from that generation even when offline. Missing or expired closure information means unknown. The cache inventory is a build input and never indicates activation.
 - A local lock serialises all operations. The active generation and older generations remain available across outages and failed attempts. This version deliberately retains old generations, manifests and compressed objects. Monitor free space and plan maintenance for long-running deployments. Host storage must protect the pin, sequence watermark and seals from modification. A privileged local attacker is outside this threat model.
 
@@ -87,3 +87,36 @@ A corrupt patch or incompatible recompression stops that attempt before
 activation. A later check with `--full-objects` can replan without delta
 downloads, under the same metered budget and large-transfer approval rules.
 It never silently expands a failed patch request into a whole-object fetch.
+
+## Optional initial installation before the first stable channel
+
+Only for a new client with the independently provisioned verification key.
+After an authorised publication, obtain the small signed initial.json file
+from the verified wa-1-database release through a trusted provisioning path.
+Check that the operator still authorises that first release and the device
+clock is correct. This is a local input. Any external transfer of that ticket
+is outside the updater's meter. Never take a public key from the download.
+
+Use the normal `--root` and `--public-key` options with `--initial /path/to/initial.json`.
+The first check reports the full ZIP size in `archive_size`, the remaining bytes in
+`payload_required` and the exact `MANIFEST_SHA256:BYTES` consent string before
+fetching the ZIP. After explicit consent, repeat with `--approve` set to that
+string, the same `--initial` file, the desired `--metered-bytes` budget and
+`--force-check` if the previous refusal triggered backoff. The signed time window
+is at most seven days. Tickets cannot replace an active or cached channel.
+
+After an interruption, check again and approve the revised remaining byte count.
+The client checks the saved prefix, requires the exact HTTP 206 range and verifies
+the entire archive against the signed length and SHA-256 before reading members.
+A changed prefix stops the attempt and discards the invalid partial download.
+An ignored range stops the attempt without reading a full ZIP. If space runs out
+during assembly, the updater can recheck a completed ZIP locally with a zero-byte
+budget and fresh consent for zero bytes. A successful install removes the ZIP.
+Ordinary updates never fall back to this download.
+
+The client stages by default. Use the ordinary supervised activation and
+recovery procedures. After staging, --offline with the configured supervisor
+can activate the verified generation. Online checks may report no channel
+until stable promotion. The later channel must match this exact first
+manifest or advance to a valid higher sequence. Never erase trusted state
+to reuse a ticket.
