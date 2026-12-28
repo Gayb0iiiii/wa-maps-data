@@ -23,6 +23,19 @@ def validate(stage):
             check(c.execute('select 1 from search where search match ? and name=? limit 1',(name,name)).fetchone(),name)
     # Off-vehicle behavioural probes from actual WA OSM. Changes require review.
     actor=valhalla.Actor(valhalla.get_config(tile_dir=str(stage/'pack/tiles'),tile_extract=''))
+    # Require timezone assignments in the actual graph, independent of the
+    # source database checks. Test both ends at a fixed local departure.
+    from timezones import TOWNS
+    for lon, lat in TOWNS:
+        if (lon,lat)==(117.883,-35.026):
+            continue
+        points=[dict(lat=-35.026,lon=117.883),dict(lat=lat,lon=lon)]
+        trip=actor.route(dict(locations=points,costing='auto',units='kilometers',
+                             date_time=dict(type=1,value='2026-12-28T08:00')))['trip']
+        check(len(trip['locations'])==2 and all(
+            p.get('time_zone_name')=='Australia/Perth' and p.get('time_zone_offset')=='+08:00'
+            for p in trip['locations']),'route endpoint timezone mismatch')
+    print('Verified local routing time at five WA towns')
     def edges(lat,lon,cost):
         return actor.locate(dict(locations=[dict(lat=lat,lon=lon)],verbose=True,costing=cost))[0]['edges']
     private=[e for e in edges(-34.982886,117.908375,'auto') if e['edge_info']['way_id']==1289126604]
