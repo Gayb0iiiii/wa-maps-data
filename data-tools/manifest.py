@@ -112,7 +112,16 @@ def envelope(value,sign):
     return canonical(dict(signed=value,signature=base64.b64encode(sign(canonical(value))).decode()))
 
 
-def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, expected_deltas=None):
+def watermarks(report):
+    sources=report['sources']
+    osm,ga=sources['osm'],sources['ga']
+    # The tiny pointer includes effective watermarks only. Full provenance is recorded separately.
+    return dict(osm={k:osm[k] for k in ('timestamp','sequence','sha256')},
+                ga={k:ga.get(k) for k in ('retrieved','sha256','survey_date','stale')},
+                dbca='unknown',main_roads='unknown')
+
+
+def plan(inv,prev,sources,commit,feed,bundle, *, donors=None, expected_deltas=None):
     """Called only by the private release runner after gates and change checks."""
     require(re.fullmatch('[0-9a-f]{40}',commit),'commit required')
     check_files(inv['files'])
@@ -156,6 +165,14 @@ def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, ex
             file = patch['sha256']+'.gz'
             shutil.copyfile(feed/'objects'/file, bundle/'objects'/file)
             verify_object(bundle/'objects'/file, patch)
+    return body
+
+
+def seal(body,bundle,sign,public):
+    seq=body['sequence']
+    common={k:body[k] for k in ('schema','valhalla','sequence','osm','sources')}
+    rows={r['sha256']:r for r in body['files'].values() if r['version']==seq}
+    recipes=body.get('deltas',{})
     target=envelope(body,sign)
     ptr=envelope(dict(common,manifest_size=len(target),manifest_url=f'{ASSET}{seq}/manifest.json',
                       manifest_sha256=sha(target)),sign)
@@ -163,6 +180,11 @@ def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, ex
     (bundle/'manifest.json').write_bytes(target)
     (bundle/'channel.json').write_bytes(ptr)
     return dict(sequence=seq,manifest_bytes=len(target),pointer_bytes=len(ptr),
-                new_objects=len(by_raw)+len(recipes),
-                new_compressed_bytes=(sum(v['size'] for v in by_raw.values())+
+                new_objects=len(rows)+len(recipes),
+                new_compressed_bytes=(sum(v['size'] for v in rows.values())+
                                       sum(r['patch']['size'] for r in recipes.values())))
+
+
+def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, expected_deltas=None):
+    body=plan(inv,prev,sources,commit,feed,bundle,donors=donors,expected_deltas=expected_deltas)
+    return seal(body,bundle,sign,public)
