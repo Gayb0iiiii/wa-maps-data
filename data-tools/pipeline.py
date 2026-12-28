@@ -175,6 +175,9 @@ def main():
         if pub is None and (ROOT/'publisher.pub.hex').is_file():
             pub=bytes.fromhex((ROOT/'publisher.pub.hex').read_text().strip())
         old,predecessor=previous(pub)
+        if 'sequence' in old:
+            from publish import hydrate
+            hydrate(cache,old)
         print('Prior signed release',old.get('sequence','none, comparing to starter baseline'),flush=True)
         report=build(cache,work,old)
         report['previous_channel_sha256']=predecessor
