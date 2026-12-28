@@ -10,6 +10,43 @@ from unittest.mock import patch
 import pipeline, runner, manifest, protocol
 
 
+class NativeConfigTests(unittest.TestCase):
+    def test_real_valhalla_config_uses_fresh_scratch_for_both_builds(self):
+        # Exercise the installed pyvalhalla config resolver, including strict path
+        # lookup. Only the costly tile-building executable is replaced here.
+        from contextlib import chdir
+        with tempfile.TemporaryDirectory() as root, chdir(root):
+            work = Path(root).resolve()/'work'
+            (work/'pack').mkdir(parents=True)
+            configs = []
+
+            def execute(args, cwd):
+                config = (cwd/'build.json').read_bytes()
+                mjolnir = json.loads(config)['mjolnir']
+                self.assertEqual(mjolnir['tile_extract'], '')
+                tiles = Path(mjolnir['tile_dir'])
+                self.assertEqual(tiles, work/'graph-build/pack/tiles')
+                self.assertEqual(list(tiles.iterdir()), [])
+                self.assertEqual(cwd, work/'graph-build')
+                configs.append(config)
+                (tiles/'fixture.gph').write_bytes(b'test output')
+
+            first = pipeline.build_graph(work, work/'source.pbf', pipeline.graph_config,
+                                         work/'pack/tiles', execute)
+            self.assertFalse(Path('pack').exists())
+            decoy = Path('pack/tiles')
+            decoy.mkdir(parents=True)
+            (decoy/'keep').write_bytes(b'unrelated')
+            pipeline.build_graph(work, work/'source.pbf', pipeline.graph_config,
+                                 work/'repeat', execute, expected_config=first)
+            self.assertEqual(configs, [first, first])
+            self.assertEqual(list(decoy.iterdir()), [decoy/'keep'])
+            self.assertEqual((decoy/'keep').read_bytes(), b'unrelated')
+            self.assertFalse((work/'graph-build').exists())
+            for folder in [work/'pack/tiles', work/'repeat']:
+                self.assertEqual((folder/'fixture.gph').read_bytes(), b'test output')
+
+
 class PipelineTests(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()

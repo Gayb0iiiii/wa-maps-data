@@ -4,18 +4,25 @@ from hashlib import sha256
 import shutil
 
 
-def build_graph(work, pbf, config_bytes, destination, execute):
+def build_graph(work, pbf, configure, destination, execute, *, expected_config=None):
     scratch = work / 'graph-build'
-    if scratch.exists() or destination.exists():
+    if scratch.exists() or scratch.is_symlink() or destination.exists() or destination.is_symlink():
         raise ValueError('graph build destination must be fresh')
-    (scratch / 'pack/tiles').mkdir(parents=True)
+    output = scratch / 'pack/tiles'
+    scratch.mkdir()
     try:
+        # pyvalhalla resolves paths strictly in the caller, before the native
+        # subprocess changes cwd. Give it the existing, isolated output path.
+        output.mkdir(parents=True)
+        config_bytes = configure(output.resolve(strict=True))
+        if expected_config is not None and config_bytes != expected_config:
+            raise ValueError('native graph configuration changed between builds')
         (scratch / 'build.json').write_bytes(config_bytes)
         execute(['valhalla_build_tiles', '-c', 'build.json', '-j', '1', pbf], scratch)
-        output = scratch / 'pack/tiles'
         if not any(output.rglob('*.gph')):
             raise ValueError('empty native graph build')
         output.rename(destination)
+        return config_bytes
     finally:
         shutil.rmtree(scratch)
 

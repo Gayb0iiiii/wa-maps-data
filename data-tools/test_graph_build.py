@@ -10,14 +10,19 @@ class GraphBuildTests(unittest.TestCase):
             pbf = work/'source.pbf'
             pbf.write_bytes(b'fixture')
             calls = []
+            def configure(tiles):
+                self.assertEqual(tiles, (work/'graph-build/pack/tiles').resolve(strict=True))
+                self.assertEqual(list(tiles.iterdir()), [])
+                return str(tiles).encode()
             def execute(args, cwd):
                 calls.append((args, cwd, (cwd/'build.json').read_bytes()))
                 self.assertEqual(list((cwd/'pack/tiles').iterdir()), [])
                 self.assertFalse((cwd/'intermediate').exists())
                 (cwd/'intermediate').touch()
                 (cwd/'pack/tiles/a.gph').write_bytes(b'fixture tile')
-            build_graph(work,pbf,b'config',work/'first',execute)
-            build_graph(work,pbf,b'config',work/'second',execute)
+            first = build_graph(work,pbf,configure,work/'first',execute)
+            self.assertEqual(first, calls[0][2])
+            build_graph(work,pbf,configure,work/'second',execute,expected_config=first)
             self.assertEqual(calls[0],calls[1])
             self.assertEqual((work/'first/a.gph').read_bytes(),(work/'second/a.gph').read_bytes())
             self.assertFalse((work/'graph-build').exists())
@@ -27,7 +32,24 @@ class GraphBuildTests(unittest.TestCase):
             work=Path(root)
             def fail(*args): raise ValueError('native failed')
             with self.assertRaisesRegex(ValueError,'native failed'):
-                build_graph(work,work/'fixture.pbf',b'config',work/'dest',fail)
+                build_graph(work,work/'fixture.pbf',lambda tiles: str(tiles).encode(),work/'dest',fail)
+            self.assertFalse((work/'dest').exists())
+            self.assertFalse((work/'graph-build').exists())
+
+    def test_configuration_failure_or_drift_stops_before_native_build(self):
+        with tempfile.TemporaryDirectory() as root:
+            work = Path(root)
+            def unexpected(*args):
+                self.fail('native process started before configuration checks')
+            def reject(tiles):
+                self.assertTrue(tiles.is_dir())
+                raise ValueError('configuration rejected')
+            with self.assertRaisesRegex(ValueError, 'configuration rejected'):
+                build_graph(work, work/'input', reject, work/'dest', unexpected)
+            self.assertFalse((work/'graph-build').exists())
+            with self.assertRaisesRegex(ValueError, 'configuration changed'):
+                build_graph(work, work/'input', lambda tiles: b'different', work/'dest',
+                            unexpected, expected_config=b'first')
             self.assertFalse((work/'dest').exists())
             self.assertFalse((work/'graph-build').exists())
 
