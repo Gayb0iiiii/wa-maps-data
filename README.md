@@ -2,7 +2,7 @@
 
 Development build. No signed production channel exists yet. This repository maintains the regional data feed only. The separate read-only updater is in [client](client/README.md). No device installation is performed by this project.
 
-The existing daily task runs at 03:00 Australia/Perth. There is no cron here. The validation workflow accepts a manual dispatch or a code push to main. It has read access only, publishes no artifacts and deploys nothing. A large change is a failed gate even if route checks pass.
+A single external task schedules daily checks. There is no cron here. The validation workflow accepts a manual dispatch or a code push to main. It has read access only, publishes no artifacts and deploys nothing. A large change is a failed gate even if route checks pass.
 
 ## Running the validator
 
