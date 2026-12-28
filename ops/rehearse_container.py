@@ -55,6 +55,35 @@ def image():
         return subprocess.check_output(['/usr/bin/docker','import',archive],text=True).strip()
 
 
+def preflight(image_id, checkout, trust, inputs, out):
+    """Synthetic checkout only. Diagnose startup before creating any seed pipe."""
+    cmd=private_handoff.seal_session.command(image_id,checkout,trust,inputs,out)
+    probe="""
+import sys, traceback
+from pathlib import Path
+sys.path.insert(0,'/reviewed/ops')
+try:
+    import offline_signer as signer
+    class Probe:
+        def __init__(self,*args): pass
+        def __enter__(self):
+            print('Validated preflight',flush=True)
+            raise SystemExit(0)
+    signer.KeyPipe=Probe
+    signer.run(Path('/policy'),Path('/input'),Path('/output'))
+    raise RuntimeError('unexpected preflight return')
+except Exception as error:
+    for frame in traceback.extract_tb(error.__traceback__):
+        print(Path(frame.filename).name,frame.name,frame.lineno)
+    print(type(error).__name__,getattr(error,'errno',None))
+    if isinstance(error,ImportError): print('missing module',error.name)
+    if isinstance(error,OSError): print('file',error.filename)
+    raise SystemExit(1)
+"""
+    subprocess.run(cmd[:cmd.index('-IB')]+['-IB','-c',probe],check=True,stdin=subprocess.DEVNULL,
+                   timeout=45,env={'PATH':'/usr/bin:/bin'})
+
+
 def rehearsal():
     fixture=Boundary()
     try:
@@ -64,6 +93,7 @@ def rehearsal():
         inputs.mkdir()
         for name in ('baseline.json','approval.json','candidate.zip'):
             shutil.copyfile(b.fx.root/name,inputs/name)
+        preflight(image_id,b.checkout,b.trust,inputs,b.out)
         r,w=os.pipe()
         with os.fdopen(w,'wb') as writer:
             writer.write(b.fx.key.private_bytes_raw())
