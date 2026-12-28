@@ -27,6 +27,8 @@ jobs:
       ${{ inputs.operation == 'prepare' &&
           vars.WA_COMMISSION_SHA == github.sha && vars.WA_COMMISSION_OPERATION == inputs.operation &&
           vars.WA_COMMISSION_SEQUENCE == inputs.sequence && github.event_name == 'workflow_dispatch' &&
+          github.repository_id == '1495134299' && github.repository_owner_id == '39578825' &&
+          github.actor_id == '39578825' && github.run_attempt == '1' &&
           github.ref == 'refs/heads/main' && github.ref_protected &&
           github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
     environment: wa-build
@@ -92,6 +94,8 @@ jobs:
       ${{ inputs.operation == 'authorize' &&
           vars.WA_COMMISSION_SHA == github.sha && vars.WA_COMMISSION_OPERATION == inputs.operation &&
           vars.WA_COMMISSION_SEQUENCE == inputs.sequence && github.event_name == 'workflow_dispatch' &&
+          github.repository_id == '1495134299' && github.repository_owner_id == '39578825' &&
+          github.actor_id == '39578825' && github.run_attempt == '1' &&
           github.ref == 'refs/heads/main' && github.ref_protected &&
           github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
     environment: wa-approve
@@ -121,6 +125,8 @@ jobs:
       ${{ inputs.operation == 'resume' &&
           vars.WA_COMMISSION_SHA == github.sha && vars.WA_COMMISSION_OPERATION == inputs.operation &&
           vars.WA_COMMISSION_SEQUENCE == inputs.sequence && github.event_name == 'workflow_dispatch' &&
+          github.repository_id == '1495134299' && github.repository_owner_id == '39578825' &&
+          github.actor_id == '39578825' && github.run_attempt == '1' &&
           github.ref == 'refs/heads/main' && github.ref_protected &&
           github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
     environment: wa-release
@@ -165,6 +171,8 @@ jobs:
       ${{ needs.first.outputs.indices != '[]' &&
           vars.WA_COMMISSION_SHA == github.sha && vars.WA_COMMISSION_OPERATION == inputs.operation &&
           vars.WA_COMMISSION_SEQUENCE == inputs.sequence && github.event_name == 'workflow_dispatch' &&
+          github.repository_id == '1495134299' && github.repository_owner_id == '39578825' &&
+          github.actor_id == '39578825' && github.run_attempt == '1' &&
           github.ref == 'refs/heads/main' && github.ref_protected &&
           github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
     environment: wa-release
@@ -211,6 +219,8 @@ jobs:
           (needs.remaining.result == 'success' || needs.first.outputs.indices == '[]') &&
           vars.WA_COMMISSION_SHA == github.sha && vars.WA_COMMISSION_OPERATION == inputs.operation &&
           vars.WA_COMMISSION_SEQUENCE == inputs.sequence && github.event_name == 'workflow_dispatch' &&
+          github.repository_id == '1495134299' && github.repository_owner_id == '39578825' &&
+          github.actor_id == '39578825' && github.run_attempt == '1' &&
           github.ref == 'refs/heads/main' && github.ref_protected &&
           github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
     environment: wa-finish
@@ -256,6 +266,8 @@ jobs:
       ${{ inputs.operation == 'confirm' &&
           vars.WA_COMMISSION_SHA == github.sha && vars.WA_COMMISSION_OPERATION == inputs.operation &&
           vars.WA_COMMISSION_SEQUENCE == inputs.sequence && github.event_name == 'workflow_dispatch' &&
+          github.repository_id == '1495134299' && github.repository_owner_id == '39578825' &&
+          github.actor_id == '39578825' && github.run_attempt == '1' &&
           github.ref == 'refs/heads/main' && github.ref_protected &&
           github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
     environment: wa-confirm

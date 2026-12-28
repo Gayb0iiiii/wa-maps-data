@@ -66,8 +66,25 @@ modules from data-tools, then the client suite. Stop on missing tools.
 
 Protect reviewed main, environment configuration and every workflow that
 can reach a protected environment. Enable immutable releases and verify the
-repository identity. Require main-only environments and an independent
-reviewer, prevent self-review and bypass. Approve the exact commit before
+repository identity. Require main-only environments and disable administrator bypass.
+For this personal repository the owner (GitHub ID 39578825) is the sole
+dispatcher and required reviewer for wa-approve, wa-release and wa-finish.
+Allow the owner to review their own run. Keep wa-build and wa-confirm
+main-only and without publishing credentials. No second collaborator is
+required. This trusts one human account. It does not protect against
+compromise of that account and its separate Cloudflare controls together.
+
+Use the checked-in wa-publisher.yml, never the older example. Deploy the
+same reviewed ops/rehearsal-issuer.mjs with both the storage and approval
+Workers, including the private storage bundle. Do not substitute the old
+controller copy. Verify both services reject a different actor and attempts
+above one before activation. Keep public runner secrets environment-specific.
+Set WA_COMMISSION_SHA, WA_COMMISSION_OPERATION and WA_COMMISSION_SEQUENCE
+for one phase only. Clear the operation after each phase. Never allow the
+daily validator to set these variables, approve an environment or sign.
+Require an independently matched Cloudflare record and run before sealing.
+On interruption reconcile durable state before starting a fresh dispatch.
+Approve the exact commit before
 any job. In each storage environment set WA_APPROVED_COMMIT, WA_PIN_SHA256
 (SHA-256 of the independently trusted raw 32-byte Ed25519 public key),
 and R2_ACCOUNT. Commit only the matching
@@ -90,7 +107,7 @@ successors and APPROVED_PENDING and APPROVED_RECEIPT from the verified
 independent record before release. The issuer binds the full session URL
 as audience, including operation, sequence and hash. Treat those hashes
 as operational metadata. Disable request logging. Sessions last 30 minutes.
-Each assertion is single-use. A new run attempt is required after a lost
+Each assertion is single-use. A fresh dispatch is required after a lost
 write grant. Each shard gets its own read session. The R2 path grant does
 not constrain PUT bytes or enforce conditional writes. Require storage locks,
 readback, protected pins and reconciliation even with this issuer. Never
@@ -105,7 +122,7 @@ give Actions a pending write grant. Test all scopes privately before enabling.
    **Private sealing service** runs outside public Actions. Do not attach a
    self-hosted runner to the public repository. Use an authenticated protected
    prepare dispatch, verifying the event, repository ID, protected main SHA
-   and reviewer decision independently. Relay its verified context to an
+   and owner dispatch independently. Relay its verified context to an
    ephemeral private cloud worker. Environment strings alone prove nothing.
    A separate reader runs checkpoint.py get candidate with WA_EXPECTED set to
    the approved candidate hash and hosted.py baseline with metadata read.

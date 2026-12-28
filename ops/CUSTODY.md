@@ -28,7 +28,7 @@ workers.dev for custody or the test harness.
 ## Before commissioning
 
 1. Review the exact public source and private controller image. Confirm main,
-   source licensing, GitHub environments, independent reviewer, immutable
+   source licensing, GitHub environments, owner approval per GO-LIVE.md, immutable
    releases and client pin delivery. Keep the existing sole Perth scheduler
    on validation only. Pause competing changes during promotion.
 2. Use a trusted private control process with scoped authenticated adapters.
@@ -135,7 +135,7 @@ exact pending paths. No public credential issuance until tested.
 
 The public branch test uses an isolated Linux container, temporary fixture
 keys, simulated Workflow, SQLite and simulated checkpoint storage. Keep
-production off until an independent private runner, broker, reviewer, storage
+production off until an independent private runner, broker, owner approval, storage
 budget and receipt reconciliation have been exercised together. Only manual
 dispatch is defined in the inactive publisher template. Never run public PR
 code inside a private job or reuse a rehearsal credential for production.

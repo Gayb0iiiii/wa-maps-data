@@ -4,7 +4,7 @@ import {issue} from './rehearsal-issuer.mjs'
 const env={APPROVED_SHA:'a'.repeat(40),ORIGIN:'https://fixture.example.workers.dev'}
 const repository='Gayb0iiiii/wa-maps-data'
 const claims={iss:'https://token.actions.githubusercontent.com',aud:env.ORIGIN,repository,
-  repository_id:'1495134299',repository_owner:'Gayb0iiiii',repository_visibility:'public',
+  repository_id:'1495134299',actor_id:'39578825',repository_owner_id:'39578825',repository_owner:'Gayb0iiiii',repository_visibility:'public',
   environment:'wa-build',ref:'refs/heads/main',ref_type:'branch',
   event_name:'workflow_dispatch',workflow_ref:repository+'/.github/workflows/wa-publisher.yml@refs/heads/main',
   workflow_sha:env.APPROVED_SHA,sha:env.APPROVED_SHA,runner_environment:'github-hosted',
@@ -82,4 +82,10 @@ test('no write session without room for recovery, even after an interrupted gran
   await capacity({...budget,APPROVED_CANDIDATE:hash},{kind:'receipt'})
   row.candidate='0'.repeat(64)
   await assert.rejects(capacity(budget,scope))
+})
+test('production storage rejects non-owner, transfer and re-run before granting access',()=>{
+  for (const diff of [{actor_id:undefined},{actor_id:'1'},{repository_owner_id:'2'},{run_attempt:'2'}]) {
+    const [c,...rest]=args('candidate','wa-build')
+    assert.throws(()=>grant({...c,...diff},...rest))
+  }
 })
