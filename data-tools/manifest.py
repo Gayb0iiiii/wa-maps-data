@@ -8,6 +8,7 @@ import sys
 import re
 import shutil
 
+from change_plan import signed_objects
 from valhalla import _valhalla as native
 from shapely import from_wkb
 
@@ -114,7 +115,7 @@ def assemble(inv,prev,sources,commit,feed,bundle,sign,public):
     require(re.fullmatch('[0-9a-f]{40}',commit),'commit required')
     check_files(inv['files'])
     seq=prev.get('sequence',0)+1
-    prior={v['raw_sha256']:v for v in prev['files'].values() if 'url' in v}
+    prior=signed_objects(prev)
     by_raw={}
     rows={}
     (bundle/'objects').mkdir(parents=True)
