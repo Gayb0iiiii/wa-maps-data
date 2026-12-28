@@ -97,3 +97,41 @@ class Controller(unittest.TestCase):
             self.exercise()
         self.kw['workflow'].assert_not_called()
         self.store.create.assert_not_called()
+
+    def test_cloud_handoff_through_scoped_transports(self):
+        b=self.b
+        signing='12345678-1111-2222-3333-444444444444'
+        recovery='12345678-1111-2222-3333-555555555555'
+        db=sqlite3.connect(':memory:',isolation_level=None)
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        db.executescript(Path(__file__).with_name('handoff.sql').read_text())
+        def send(method,path,body):
+            sql=body['sql']
+            if recovery in path:
+                rows=[dict(r) for r in db.execute(sql,body['params'])]
+            else:
+                self.assertIn(signing,path)
+                names=sql.split(' FROM ')[0].removeprefix('SELECT ').split(',')
+                rows=[dict(zip(names,r)) for r in self.q(sql,body['params'])]
+            return 200,dict(success=True,result=[dict(success=True,results=rows)])
+        def workflow(method,path,data):
+            response=self.kw['workflow'](method,path,data)
+            if method=='POST':
+                return 201,dict(success=True,result=dict(id=data['instance_id']))
+            if response is None:
+                return 404,dict(success=False,errors=[dict(code=10400,message='workflows.api.error.instance.not_found')])
+            return 200,dict(success=True,result=response)
+        def storage(n,grant,digest):
+            row=db.execute('SELECT record FROM recovery WHERE sequence=?',(n,)).fetchone()[0].encode()
+            self.assertEqual(grant,sha(row))
+            self.assertEqual(parse(row)['pending'],digest)
+            return '0'*32,{}
+        args=('fixture',b.checkout,b.trust,self.inputs,b.out)
+        cmd=[sys.executable,'-IB',b.checkout/'ops/offline_signer.py',b.trust,self.inputs,b.out]
+        with patch.object(c.seal_session,'command',return_value=cmd),patch.object(
+                c.private_handoff.checkpoint,'R2',return_value=self.store):
+            record=c.cloud_stage(*args,signing_db=signing,recovery_db=recovery,register_api=send,
+                staging_api=send,recovery_api=send,workflow_api=workflow,head=lambda:b.commit,storage=storage)
+        self.assertEqual(db.execute('SELECT digest FROM verified').fetchone()[0],sha(canonical(record)))
+        self.assertEqual(len(self.objects),2)

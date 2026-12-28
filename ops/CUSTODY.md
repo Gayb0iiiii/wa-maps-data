@@ -109,3 +109,33 @@ Require matched=true for the respective roles and disabled status with three
 tables on custody. Each service signs only its fixed diagnostic string for
 this probe and verifies locally. No proof bytes leave the service. Stop on
 failure. No release or intent is authorized by this operation.
+
+## Controller integration and remaining activation holds
+
+controller.cloud_stage connects the private inputs to the independent validator,
+Docker supervisor, signed-intent ledger and recovery ledger. Keep the image
+and source pinned and the input, trust, checkout and output directories separate.
+Pass role-scoped callables from the private broker. Never give an Actions job
+a Cloudflare account API token. The SQL restrictions in control_transport.py
+constrain client behavior only. Enforce them again in the trusted broker.
+The dispatcher must use the independent record and dispatch_once after a
+separate promotion grant. Never promote just because a signer returned success.
+
+Apply capacity.sql once to storage-grants D1. FREE_BUDGET_BYTES is the maximum
+total reserved for this project after subtracting other account consumption
+and safety headroom. The issuer refuses writes if absent. Reserve 2,415,927,296
+bytes per sequence before granting a candidate upload. For a receipt also set
+APPROVED_CANDIDATE to the same SHA-256. Reconciliation must verify actual
+storage and lock state before changing reservations. Never free unresolved
+transactions or remove the last confirmed generation. There is no automatic
+deletion. This is a guard for cooperative clients, not a billing hard cap.
+The private pending broker must enforce that reservation, independently match
+the D1 record, and issue only GetObject, HeadObject and PutObject for both
+exact pending paths. No public credential issuance until tested.
+
+The public branch test uses an isolated Linux container, temporary fixture
+keys, simulated Workflow, SQLite and simulated checkpoint storage. Keep
+production off until an independent private runner, broker, reviewer, storage
+budget and receipt reconciliation have been exercised together. Only manual
+dispatch is defined in the inactive publisher template. Never run public PR
+code inside a private job or reuse a rehearsal credential for production.

@@ -95,3 +95,31 @@ def stage(image,checkout,trust,inputs,out,*,register,query,workflow,head,ledger,
     require(head()==policy['commit'] and raw==private_handoff.verify_pending(out,pin,approval,policy),
             'handoff changed')
     return private_handoff.stage(out,pin,approval,policy,ledger,open_storage)
+
+
+def cloud_stage(image,checkout,trust,inputs,out,*,signing_db,recovery_db,register_api,
+                staging_api,recovery_api,workflow_api,head,storage):
+    """Wire the private transports. No release token, raw SQL input or signing key."""
+    import control_transport as transport
+    policy=parse(h.publish.read(trust/'policy.json',4096))
+    seq=policy['sequence']
+    envelope=parse(h.publish.read(inputs/'approval.json',4096))
+    require(signing_db!=recovery_db and envelope['signed']['sequence']==seq,'invalid service scope')
+    register=transport.database(register_api,signing_db,'register',seq)
+    query=transport.database(staging_api,signing_db,'staging',seq)
+    ledger=private_handoff.Ledger(transport.database(recovery_api,recovery_db,'recovery',seq))
+    def lookup(n,kind):
+        rows=query('SELECT approval,digest,bytes FROM intents WHERE sequence=? AND kind=?',(n,kind))
+        require(len(rows)==1 and rows[0][0]==sha(canonical(envelope['signed'])),'wrong authorization')
+        return rows[0][2],rows[0][1]
+    workflow=transport.workflow(workflow_api,envelope,lookup)
+    def open_storage(n,digest):
+        # The storage broker must independently read the reserved recovery record
+        # and budget reservation before issuing temporary exact-path credentials.
+        raw=ledger.read(n)
+        require(n==seq and parse(raw)['pending']==digest,'unrecorded pending')
+        account,session=storage(n,sha(raw),digest)
+        cp=private_handoff.checkpoint
+        return cp.R2(account,cp.BUCKET,session)
+    return stage(image,checkout,trust,inputs,out,register=register,query=query,workflow=workflow,
+                 head=head,ledger=ledger,open_storage=open_storage)

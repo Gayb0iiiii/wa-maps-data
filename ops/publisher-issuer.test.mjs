@@ -9,7 +9,7 @@ const claims={iss:'https://token.actions.githubusercontent.com',aud:env.ORIGIN,r
   event_name:'workflow_dispatch',workflow_ref:repository+'/.github/workflows/wa-publisher.yml@refs/heads/main',
   workflow_sha:env.APPROVED_SHA,sha:env.APPROVED_SHA,runner_environment:'github-hosted',
   iat:1000,nbf:990,exp:1300,run_id:'123',run_attempt:'1'}
-import {grant,claim} from './publisher-issuer.mjs'
+import {grant,claim,capacity,maximum} from './publisher-issuer.mjs'
 const hash='f'.repeat(64)
 Object.assign(env,{APPROVED_SEQUENCE:'2',APPROVED_PENDING:hash,APPROVED_PRIOR:hash,APPROVED_RECEIPT:hash})
 function args(kind,environment,seq='2',digest=hash) {
@@ -55,9 +55,9 @@ test('deny cross-role, stale, unpinned and substituted assertions',()=>{
 })
 test('single assertion use and single candidate grant per attempt, repeated shard reads',async()=>{
   const seen=new Set()
-  const db={prepare:()=>({bind:k=>({run:()=>({success:true,meta:{changes:seen.has(k)?0:Number(!!seen.add(k))}})})})}
+  const db={prepare:()=>({bind:k=>({first:()=>({candidate:hash,reserved:maximum,total:maximum}),run:()=>({success:true,meta:{changes:seen.has(k)?0:Number(!!seen.add(k))}})})})}
   const a=args('candidate','wa-build')
-  a[1]={...env,CLAIMS:db}
+  a[1]={...env,CLAIMS:db,FREE_BUDGET_BYTES:String(maximum)}
   await claim(...a)
   await assert.rejects(claim(...a))
   a[0].jti='another-id'
@@ -69,4 +69,17 @@ test('single assertion use and single candidate grant per attempt, repeated shar
     b[0].jti=id
     await claim(...b)
   }
+})
+test('no write session without room for recovery, even after an interrupted grant',async()=>{
+  const scope=grant(...args('candidate','wa-build'))
+  const row={candidate:hash,reserved:maximum,total:maximum}
+  const budget={...env,FREE_BUDGET_BYTES:String(maximum),CLAIMS:{prepare:()=>({
+    bind:()=>({first:()=>row,run:()=>({success:true})})})}}
+  await capacity(budget,scope)
+  for(const value of [undefined,'0','10000000001','1e10',String(maximum-1)])
+    await assert.rejects(capacity({...budget,FREE_BUDGET_BYTES:value},scope))
+  await assert.rejects(capacity(budget,{kind:'receipt'}))
+  await capacity({...budget,APPROVED_CANDIDATE:hash},{kind:'receipt'})
+  row.candidate='0'.repeat(64)
+  await assert.rejects(capacity(budget,scope))
 })
