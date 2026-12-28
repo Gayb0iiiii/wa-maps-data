@@ -94,7 +94,7 @@ def build(cache, work, old):
     timezone=timezones.prepare(cache,work)
     zone_digest=upstream.sha_file(timezone)
     configure=partial(graph_config,timezone=timezone)
-    osm=upstream.run(cache/'osm')
+    osm=upstream.run(cache/'osm', predecessor=old['sources']['osm'] if 'sequence' in old else None)
     ga_root,ga=download_ga.refresh(cache/'ga')
     print(json.dumps(dict(osm=osm,ga=ga,timezones=timezones.SOURCE),sort_keys=True),flush=True)
     qa.check(osm['timestamp'][:10]>=old['osm'],'OSM rollback')
