@@ -87,3 +87,28 @@ A corrupt patch or incompatible recompression stops that attempt before
 activation. A later check with `--full-objects` can replan without delta
 downloads, under the same metered budget and large-transfer approval rules.
 It never silently expands a failed patch request into a whole-object fetch.
+
+## Optional initial installation before the first stable channel
+
+Only for a new client with the independently provisioned verification key.
+After an authorised publication, obtain the small signed initial.json file
+from the verified wa-1-database release through a trusted provisioning path.
+Check that the operator still authorises that first release and the device
+clock is correct. This is a local input. Any external transfer of that ticket
+is outside the updater's meter. Never take a public key from the download.
+
+Use the normal --root and --public-key options with --initial /path/to/initial.json.
+The first request reports the exact MANIFEST_SHA256:BYTES consent string
+before fetching any ZIP. After explicit consent, repeat with --approve set to
+that string, the same --initial file, the desired --metered-bytes budget and
+--force-check if the previous refusal triggered backoff. The signed time window
+is at most seven days. Tickets cannot replace an active or cached channel.
+There is no automatic full download fallback. An interrupted ZIP is discarded
+and the next attempt requires the full transfer budget again.
+
+The client stages by default. Use the ordinary supervised activation and
+recovery procedures. After staging, --offline with the configured supervisor
+can activate the verified generation. Online checks may report no channel
+until stable promotion. The later channel must match this exact first
+manifest or advance to a valid higher sequence. Never erase trusted state
+to reuse a ticket.

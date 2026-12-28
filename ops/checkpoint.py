@@ -77,7 +77,7 @@ def layout(kind,seq,candidate):
     return f"sequence/{int(seq)-(kind=='prior')}/receipt.json",kind+'.json',4096
 
 
-def main():
+def main(factory=None):
     os.umask(0o077)
     env=os.environ
     check(not any(k in env for k in ('WA_SIGN_SEED','WA_PUBLISH_TOKEN','WA_CONFIRM_TOKEN')),
@@ -89,7 +89,7 @@ def main():
     path=Path(env['RUNNER_TEMP'])/name
     check(not any(k.startswith(('RECOVERY_ACCOUNT','RECOVERY_BUCKET','BACKUP_AWS_')) for k in env),
           'remove obsolete multi-bucket configuration')
-    store=R2(env['R2_ACCOUNT'],BUCKET,env)
+    store=R2(env['R2_ACCOUNT'],BUCKET,env) if factory is None else factory(env,op,kind)
     # Only layout() supplies keys. The same sequence/ lock covers both copies.
     if kind!='candidate':
         directory,leaf=key.rsplit('/',1)

@@ -1,0 +1,24 @@
+# Inactive. Synthetic branch push only. No repository or account secrets.
+name: WA isolated Docker rehearsal
+on:
+  push:
+    branches: [validation/wa-signing-docker]
+permissions: {}
+jobs:
+  synthetic:
+    if: github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/validation/wa-signing-docker'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Test the reviewed public source in a disposable networkless container
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git init -q .
+          git fetch -q --no-tags --depth=1 https://github.com/Gayb0iiiii/wa-maps-data.git "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export PYTHONPATH=ops:data-tools
+          /usr/bin/python3 -B -m unittest test_offline_signer test_seal_session test_private_handoff
+          /usr/bin/python3 -B ops/rehearse_container.py

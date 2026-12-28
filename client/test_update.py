@@ -669,5 +669,90 @@ class Case(unittest.TestCase):
         self.assertIsNone(current(self.root))
 
 
+    def initial_fixture(self, damage=None):
+        import time,zipfile
+        d = parse(self.mdata)['signed']
+        d['previous_channel_sha256']=None
+        signed = self.sign(d)
+        c = parse(self.origin.urls[CHANNEL])['signed']
+        self.digest = c['manifest_sha256'] = sha(signed)
+        c['manifest_size'] = len(signed)
+        pointer = self.sign(c)
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream,'w') as z:
+            z.writestr('manifest.json',signed if damage!='manifest' else b'X'*len(signed))
+            z.writestr('inventory.json',canonical(d))
+            for name in ('NOTICE','LICENSE','DATABASE.md'):
+                z.writestr(name,b'fixture')
+            for row in self.files.values():
+                data = self.origin.urls[row['url']]
+                z.writestr('objects/'+row['sha256']+'.gz',data if damage!='member' else b'X'*len(data))
+            if damage=='extra':
+                z.writestr('../oops',b'unexpected')
+        blob=stream.getvalue()
+        self.initial_url=ASSET+'1-database/database.zip'
+        self.origin.urls[self.initial_url]=blob if damage!='body' else blob[:-1]+b'!'
+        self.ticket=self.sign({**{k:c[k] for k in ('schema','sequence','valhalla','sources','osm')},
+             'channel':base64.b64encode(pointer).decode(),'archive_size':len(blob),'archive_sha256':sha(blob),
+             'purpose':'wa-initial-v1','expires':int(time.time())+(-1 if damage=='expired' else 3600)})
+        self.amount=len(blob)
+        self.consent=f'{self.digest}:{len(blob)}'
+
+    def bootstrap(self,approval=None,budget=None):
+        from update import initial_install
+        self.http=HTTP(budget)
+        self.http.opener=self.origin
+        self.report={}
+        initial_install(self.root,self.key,self.http,self.report,self.ticket,approval)
+
+    def test_first_install_meter_activation_and_transition(self):
+        self.initial_fixture()
+        with self.assertRaisesRegex(Refused,'approval'):
+            self.bootstrap()
+        self.assertEqual(self.report['approval_required'],self.consent)
+        with self.assertRaisesRegex(Refused,'metered'):
+            self.bootstrap(self.consent,self.amount-1)
+        self.assertEqual(self.origin.requests,[])
+        self.bootstrap(self.consent,self.amount)
+        self.assertEqual(self.http.received['payload'],self.amount)
+        self.assertEqual(self.report['status'],'staged')
+        self.assertIsNone(current(self.root))
+        self.check(reader=Reader(),offline=True)
+        self.assertEqual(current(self.root),self.digest)
+        with self.assertRaisesRegex(Refused,'fresh'):
+            self.bootstrap(self.consent)
+        with self.assertRaisesRegex(Refused,'rollback'):
+            self.check()
+        self.publish(2)
+        self.check(reader=Reader())
+        self.assertEqual(current(self.root),self.digest)
+        self.assertEqual(self.http.received['payload'],0)
+
+    def test_initial_expired_invalid_interrupted_and_tampered(self):
+        self.initial_fixture('expired')
+        with self.assertRaisesRegex(Refused,'expired'):
+            self.bootstrap(self.consent)
+        self.initial_fixture()
+        changed=parse(self.ticket)
+        changed['signed']['archive_size']+=1
+        self.ticket=canonical(changed)
+        with self.assertRaises(InvalidSignature):
+            self.bootstrap(self.consent)
+        self.assertFalse(self.origin.requests)
+        for damage in ('body','manifest','member','extra'):
+            self.initial_fixture(damage)
+            with self.assertRaises(Refused):
+                self.bootstrap(self.consent)
+        self.initial_fixture()
+        self.origin.cut=self.initial_url
+        with self.assertRaises(EOFError):
+            self.bootstrap(self.consent)
+        self.assertEqual(self.http.received['payload'],self.amount//2)
+        self.assertFalse((self.root/'channel.json').exists())
+        self.assertIsNone(current(self.root))
+        self.origin.cut=None
+        self.bootstrap(self.consent)
+
+
 if __name__ == "__main__":
     unittest.main()
