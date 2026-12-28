@@ -84,7 +84,7 @@ def graph_config(tiles):
 def build(cache, work, old):
     qa.check(sys.version_info[:2]==(3,12) and importlib.metadata.version('pyvalhalla')=='3.9.3','incompatible runtime')
     qa.check(shutil.disk_usage(work).free>5*1024**3, 'building requires 5 GiB free')
-    osm=upstream.run(cache/'osm')
+    osm=upstream.run(cache/'osm', predecessor=old['sources']['osm'] if 'sequence' in old else None)
     ga_root,ga=download_ga.refresh(cache/'ga')
     print(json.dumps(dict(osm=osm,ga=ga),sort_keys=True),flush=True)
     qa.check(osm['timestamp'][:10]>=old['osm'],'OSM rollback')

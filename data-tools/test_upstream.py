@@ -16,11 +16,11 @@ def stamp(n):
     return f'2025-12-{n:02}T21:00:00Z'
 
 
-def fixture(path, seq=1, stream=u.STREAM):
+def fixture(path, seq=1, stream=u.STREAM, timestamp=None):
     header = osmium.io.Header()
     header.set('sorting', 'Type_then_ID')
     header.set('osmosis_replication_sequence_number', str(seq))
-    header.set('osmosis_replication_timestamp', stamp(seq))
+    header.set('osmosis_replication_timestamp', timestamp or stamp(seq))
     header.set('osmosis_replication_base_url', stream)
     with osmium.SimpleWriter(str(path), header=header) as writer:
         for i in [1, 2]:
@@ -143,6 +143,63 @@ class TestCache(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'regressed'):
             u.run(self.cache)
         self.assertEqual(u.header(self.base), (2, stamp(2)))
+
+    def test_lost_pbf_cannot_reset_watermark_and_can_recover(self):
+        self.latest = 2
+        u.run(self.cache)
+        state = self.cache / 'state.json'
+        saved = state.read_bytes()
+        self.base.unlink()
+        self.latest = 1
+        with self.assertRaisesRegex(ValueError, 'regressed'):
+            u.run(self.cache)
+        self.assertFalse(self.base.exists())
+        self.assertEqual(state.read_bytes(), saved)
+        self.latest = 3
+        self.assertEqual(u.run(self.cache)['method'], 'snapshot')
+        self.assertEqual(u.header(self.base), (3, stamp(3)))
+
+    def test_newer_clock_cannot_hide_lower_sequence_when_state_offline(self):
+        self.latest = 2
+        u.run(self.cache)
+        state = self.cache / 'state.json'
+        saved = state.read_bytes()
+        fingerprint = u.sha_file(self.base)
+        self.latest = 1
+        source = self.root / '1.osm.pbf'
+        source.unlink()
+        fixture(source, seq=1, timestamp=stamp(3))
+        with patch.object(u, 'state', side_effect=OSError('offline')):
+            with self.assertRaisesRegex(ValueError, 'regressed'):
+                u.run(self.cache)
+        self.assertEqual(u.sha_file(self.base), fingerprint)
+        self.assertEqual(state.read_bytes(), saved)
+
+    def test_same_sequence_conflicting_timestamp_refused(self):
+        source = self.root / '1.osm.pbf'
+        source.unlink()
+        fixture(source, seq=1, timestamp=stamp(2))
+        with patch.object(u, 'state', return_value=(1, stamp(2))):
+            with self.assertRaisesRegex(ValueError, 'conflict'):
+                u.run(self.cache)
+        self.assertEqual(u.header(self.base), (1, stamp(1)))
+
+    def test_valid_snapshot_repairs_truncated_metadata(self):
+        (self.cache / 'state.json').write_bytes(b'{"sequence":')
+        self.latest = 2
+        result = u.run(self.cache)
+        self.assertEqual(result['method'], 'snapshot')
+        self.assertEqual(u.header(self.base), (2, stamp(2)))
+        self.assertEqual(u.run(self.cache)['poll'], 'unchanged')
+
+    def test_verified_predecessor_protects_fresh_and_unchanged_cache(self):
+        prior = dict(sequence=2, timestamp=stamp(2))
+        for folder in [self.root / 'fresh', self.cache]:
+            with self.subTest(cache=folder), self.assertRaisesRegex(ValueError, 'regressed'):
+                u.run(folder, predecessor=prior)
+        self.assertFalse((self.root / 'fresh' / 'wa.osm.pbf').exists())
+        self.latest = 2
+        self.assertEqual(u.run(self.cache, predecessor=prior)['sequence'], 2)
 
     def test_incompatible_origin(self):
         wrong = self.root / 'wrong.osm.pbf'
