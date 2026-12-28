@@ -213,7 +213,18 @@ def cache_state(base, meta):
     return actual
 
 
-def refresh(cache, work):
+def check_progress(candidate, floor):
+    """A regional sequence identifies one effective time, even after a cache loss."""
+    if floor is None:
+        return
+    seq, stamp = candidate['sequence'], candidate['timestamp']
+    old_seq, old_stamp = floor['sequence'], timecheck(floor['timestamp'])
+    seqpath(old_seq)
+    require(seq >= old_seq and stamp >= old_stamp, 'regional sequence or clock regressed')
+    require((seq == old_seq) == (stamp == old_stamp), 'conflicting regional watermark')
+
+
+def refresh(cache, work, *, predecessor=None):
     """Caller holds cache lock. A torn two-file cache always fails the next hash check."""
     base, record = cache / 'wa.osm.pbf', cache / 'state.json'
     target = work / 'candidate.osm.pbf'
@@ -226,15 +237,22 @@ def refresh(cache, work):
         reason = 'replication unavailable: ' + type(err).__name__
         remote = None
     floor = None
+    cached_timestamp = None
+    unchanged = False
     ready = None
-    if base.exists() and record.exists():
+    if record.exists():
         try:
             prev = json.loads(record.read_bytes())
-            floor = timecheck(prev['timestamp'])
+            # A surviving record still bounds a replacement snapshot. Never
+            # use its bytes as a diff base without the full cache check.
+            cached_timestamp = timecheck(prev['timestamp'])
+            seqpath(prev['sequence'])
+            floor = prev
             start = cache_state(base, prev)
             if remote is not None and start == remote and latest_md5 == prev['latest_md5']:
-                return dict(prev, poll='unchanged', license_url=LICENSE_URL)
-            if remote is not None:
+                unchanged = True
+                ready = prev
+            elif remote is not None:
                 ready = merge(base, target, start, remote)
                 require(md5_sidecar(LATEST) == latest_md5 and state() == remote,
                         'upstream advanced during merge')
@@ -248,7 +266,13 @@ def refresh(cache, work):
         ready = checked_snapshot(target, meta, digest, remote)
         if reason:
             ready['fallback'] = reason
-    require(floor is None or ready['timestamp'] >= floor, 'source clock regressed')
+    if floor is None and cached_timestamp is not None:
+        # Retain clock protection even if the sequence field alone is corrupt.
+        require(ready['timestamp'] >= cached_timestamp, 'source clock regressed')
+    check_progress(ready, floor)
+    check_progress(ready, predecessor)
+    if unchanged:
+        return dict(ready, poll='unchanged', license_url=LICENSE_URL)
     ready.update(latest_md5=latest_md5, license='ODbL-1.0', license_url=LICENSE_URL,
                  attribution='© OpenStreetMap contributors via Geofabrik')
     temp = work / 'state.json'
@@ -258,13 +282,13 @@ def refresh(cache, work):
     return dict(ready, poll='updated')
 
 
-def run(cache):
+def run(cache, *, predecessor=None):
     cache = Path(cache).resolve()
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (cache / 'refresh.lock').open('a') as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         with tempfile.TemporaryDirectory(dir=cache, prefix='refresh-') as temp:
-            return refresh(cache, Path(temp))
+            return refresh(cache, Path(temp), predecessor=predecessor)
 
 
 if __name__ == '__main__':
