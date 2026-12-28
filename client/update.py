@@ -15,6 +15,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+import zipfile
 
 from cryptography.exceptions import InvalidSignature
 
@@ -27,8 +28,13 @@ from regions import build
 from restore import restore
 
 
+class LowDisk(Refused):
+    """The transfer may be resumed after freeing space."""
+
+
 def disk(root, n):
-    require(shutil.disk_usage(root).free >= n + 64*MIB, "low disk space")
+    if shutil.disk_usage(root).free < n + 64*MIB:
+        raise LowDisk("low disk space")
 
 
 def limited(path, maximum):
@@ -62,29 +68,36 @@ def locked(root, key):
         yield
 
 
-def prefix(path, entry):
+def prefix(path, entry, *, strict=False):
     part = path.with_suffix(".part")
     note = path.with_suffix(".prefix")
-    if part.exists() and note.exists() and not (part.is_symlink() or note.is_symlink()):
+    interrupted = os.path.lexists(part) or os.path.lexists(note)
+    if (part.is_file() and note.is_file() and not (part.is_symlink() or note.is_symlink())
+            and part.stat().st_nlink == 1):
         if 0 < part.stat().st_size <= entry["size"] and note.stat().st_size <= 256:
             try:
                 receipt = parse(note.read_bytes())
                 n = receipt["size"]
                 if type(n) is int and 0 < n <= part.stat().st_size and n < entry["size"]:
                     with part.open("r+b") as fp:
-                        if sha(fp.read(n)) == receipt["sha256"]:
-                            fp.truncate(n)
+                        # Only the fsynced prefix is eligible after a crash.
+                        fp.truncate(n)
+                        if hashlib.file_digest(fp, "sha256").hexdigest() == receipt["sha256"]:
                             return n
             except (ValueError, KeyError, TypeError):
                 pass
     part.unlink(missing_ok=True)
     note.unlink(missing_ok=True)
+    require(not strict or not interrupted, "invalid initial prefix, recheck transfer size")
     return 0
 
 
-def acquire(path, o, offset, http):
+def acquire(path, o, offset, http, *, verifier=verify_object):
     part, note = path.with_suffix(".part"), path.with_suffix(".prefix")
-    digest = hashlib.sha256(part.read_bytes() if offset else b"")
+    digest = hashlib.sha256()
+    if offset:
+        with part.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256")
     saved = offset
     try:
         with part.open("ab" if offset else "xb") as output:
@@ -109,12 +122,13 @@ def acquire(path, o, offset, http):
                 raise
             output.flush()
             os.fsync(output.fileno())
-        verify_object(part, o)
+        verifier(part, o)
         part.replace(path)
         fsync_dir(path.parent)
     except BaseException:
         if part.exists() and not 0 < part.stat().st_size < o["size"]:
             part.unlink(missing_ok=True)
+            note.unlink(missing_ok=True)
         raise
     note.unlink(missing_ok=True)
 
@@ -287,6 +301,9 @@ def stage(root, d, digest):
     require(not dest.is_symlink(), "invalid generation")
     if dest.exists():
         require(limited(receipt, 64) == seal(dest), "staged generation has changed")
+        # A valid seal may have been restored alongside the wrong generation.
+        require(sha(limited(dest / "manifest.json", 8*MIB)) == digest,
+                "staged manifest does not match signed channel")
         return
     atomic(root / "inventory.json", canonical(d))
     with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -435,6 +452,103 @@ def run(root, key, http, report, approval=None, supervisor=None, offline=False, 
     report["status"] = activate(root, digest, supervisor) if supervisor else "staged"
 
 
+def verify_archive(path, entry):
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size == entry["size"],
+            "bad initial archive length or type")
+    with path.open("rb") as stream:
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == entry["sha256"],
+                "initial archive hash mismatch")
+
+
+def unpack_initial(root, archive, c, key):
+    size = archive.stat().st_size
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        with zipfile.ZipFile(archive) as z:
+            def member(name, length):
+                info=z.getinfo(name)
+                require(info.orig_filename==name and info.compress_type==zipfile.ZIP_STORED
+                        and info.file_size==info.compress_size==length,'bad initial member')
+                return z.read(info)
+            signed = member('manifest.json',c['manifest_size'])
+            d = manifest(signed,c,key)
+            require(d['previous_channel_sha256'] is None,'unexpected initial predecessor')
+            unique = {o['sha256']:o for o in d['files'].values()}
+            names = {'objects/'+code+'.gz' for code in unique}
+            names.update(('manifest.json','inventory.json','NOTICE','LICENSE','DATABASE.md'))
+            require(len(z.namelist())==len(names) and set(z.namelist())==names,'bad initial archive set')
+            inventory=canonical(d)
+            require(member('inventory.json',len(inventory))==inventory,'bad initial inventory')
+            disk(root,size+3*sum(o['raw_size'] for o in d['files'].values()))
+            for code,o in unique.items():
+                name='objects/'+code+'.gz'
+                obj=Path(tmp)/(code+'.gz')
+                obj.write_bytes(member(name,o['size']))
+                verify_object(obj,o)
+                obj.replace(root/name)
+            fsync_dir(root/'objects')
+    return signed, d
+
+
+def initial_install(root, key, http, report, ticket, approval=None, supervisor=None):
+    """Explicit sequence-one bootstrap only. Never replace a trusted channel or active install."""
+    from protocol import ASSET, COMMON, HASH, integer
+    require(not current(root) and not any(os.path.lexists(root/n) for n in
+            ('channel.json','transaction.json','previous')), "initial install requires a fresh client")
+    require(0 < len(ticket) <= 128*1024, 'bad initial ticket size')
+    auth = verify(ticket,key)
+    now = time.time()
+    require(auth['purpose']=='wa-initial-v1' and auth['sequence']==1 and
+            type(auth['expires']) is int and now<auth['expires']<=now+7*86400,
+            'invalid or expired initial authorisation')
+    pointer = base64.b64decode(auth['channel'],validate=True)
+    require(len(pointer)<=65536,'oversize initial pointer')
+    c = channel(pointer,key)
+    require(all(canonical(c[k])==canonical(auth[k]) for k in COMMON),'initial pointer mismatch')
+    digest = c['manifest_sha256']
+    require(all(p.name in (digest,digest+'.seal') for p in (root/'generations').iterdir())
+            and all(p.name==digest+'.json' for p in (root/'manifests').iterdir()),
+            'existing generation history')
+    size = auth['archive_size']
+    require(integer(size,500_000_000) and HASH.fullmatch(auth['archive_sha256']), 'bad archive binding')
+    archive = root/('initial-'+auth['archive_sha256']+'.zip')
+    entry = dict(url=ASSET+'1-database/database.zip', size=size, sha256=auth['archive_sha256'])
+    if os.path.lexists(archive):
+        # Retain a completed, signed ZIP if assembly ran out of space.
+        try:
+            verify_archive(archive, entry)
+        except Refused:
+            archive.unlink()
+            raise
+        offset = size
+    else:
+        offset = prefix(archive, entry, strict=True)
+    remaining = size-offset
+    report.update(sequence=1,manifest=digest,payload_required=remaining,archive_size=size,
+                  approval_required=f'{digest}:{remaining}',reason='complete initial database')
+    require(approval==report['approval_required'],'initial download needs explicit approval')
+    http.allow(remaining)
+    disk(root,remaining+size)
+    require(time.time()<auth['expires'],'initial authorisation expired')
+    if remaining:
+        acquire(archive, entry, offset, http, verifier=verify_archive)
+    require(time.time()<auth['expires'],'initial authorisation expired')
+    try:
+        signed, d = unpack_initial(root, archive, c, key)
+    except LowDisk:
+        raise
+    except (ValueError, InvalidSignature, zipfile.BadZipFile, KeyError, TypeError, EOFError):
+        archive.unlink()
+        raise
+    require(time.time()<auth['expires'],'initial authorisation expired')
+    atomic(root/'manifests'/(digest+'.json'),signed)
+    stage(root,d,digest)
+    require(time.time()<auth['expires'],'initial authorisation expired')
+    atomic(root/'channel.json',pointer)
+    archive.unlink()
+    fsync_dir(root)
+    report['status']=activate(root,digest,supervisor) if supervisor else 'staged'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
@@ -444,6 +558,7 @@ def main():
     parser.add_argument("--full-objects", action="store_true", help="replan without optional delta downloads")
     parser.add_argument("--approve", help="explicit MANIFEST_SHA256:BYTES consent")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--initial",type=Path,help="fresh install with a signed initial.json file")
     modes.add_argument("--seed", type=Path)
     modes.add_argument("--seed-install", type=Path)
     modes.add_argument("--offline", action="store_true", help="verify or activate staged data")
@@ -475,7 +590,11 @@ def main():
                     report.update(status="deferred", retry_epoch=last["after"])
                 else:
                     try:
-                        run(root, key, http, report, args.approve, supervisor, full_objects=args.full_objects)
+                        if args.initial:
+                            initial_install(root,key,http,report,limited(args.initial,128*1024),
+                                            args.approve,supervisor)
+                        else:
+                            run(root, key, http, report, args.approve, supervisor, full_objects=args.full_objects)
                     except Exception:
                         fails = min(last["fails"]+1, 8)
                         atomic(delay, canonical({"after": int(time.time()) +

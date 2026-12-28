@@ -30,6 +30,7 @@ class FakeGitHub(p.GitHub):
         self.last = None
         self.enabled = True
         self.visible = True
+        self.protected = True
         self.head = COMMIT
         self.patch_order = []
         self.anon = []
@@ -54,7 +55,7 @@ class FakeGitHub(p.GitHub):
         if path == '/immutable-releases':
             return {'enabled': self.enabled}
         if path == '/branches/main' or path.startswith('/commits/'):
-            return {'commit': {'sha': self.head}, 'sha': self.head}
+            return {'protected': self.protected, 'commit': {'sha': self.head}, 'sha': self.head}
         if path == '/releases/latest':
             return self.last
         if path.startswith('/releases?'):
@@ -81,7 +82,8 @@ class FakeGitHub(p.GitHub):
             if method == 'GET' and path == f'/releases/{ident}':
                 return rel
             if method == 'GET':
-                return list(self.assets[ident].values())
+                page = int(path.rsplit('=',1)[1])
+                return list(self.assets[ident].values())[(page-1)*100:page*100]
             if method == 'POST':
                 name = path.split('=')[1]
                 assert name not in self.assets[ident]
@@ -174,12 +176,12 @@ class PublishTests(unittest.TestCase):
         self.invoke()
         self.assertEqual(self.github.downloads[offer['url']], valid)
         self.assertIn(doc['files'][name]['url'],self.github.downloads)
-        self.assertEqual(self.github.patch_order, ['wa-1-1','wa-1-2','wa-1','wa-1-channel'])
+        self.assertEqual(self.github.patch_order, ['wa-1-database', 'wa-1-1','wa-1-2','wa-1','wa-1-channel'])
 
     def test_channel_last_and_reuse(self):
         result = self.invoke()
         self.assertEqual(result, p.WEB + 'tag/wa-1-channel')
-        self.assertEqual(self.github.patch_order, ['wa-1-1', 'wa-1', 'wa-1-channel'])
+        self.assertEqual(self.github.patch_order, ['wa-1-database', 'wa-1-1', 'wa-1', 'wa-1-channel'])
         self.assertEqual(self.github.anon[-1], p.LATEST)
         previous = p.sha(self.github.downloads[p.LATEST])
         self.generation(2, deletion=True)
@@ -193,7 +195,7 @@ class PublishTests(unittest.TestCase):
         self.invoke()
         previous = p.sha(self.github.downloads[p.LATEST])
         self.generation(2, deletion=True)
-        self.github.drafts[1]['immutable'] = False
+        self.github.drafts[2]['immutable'] = False
         with self.assertRaisesRegex(RuntimeError, 'Missing immutable dependency'):
             self.invoke(previous)
         self.assertEqual(self.github.patch_order[-1], 'wa-1-channel')
@@ -204,7 +206,7 @@ class PublishTests(unittest.TestCase):
         self.generation(2)
         with self.assertRaisesRegex(RuntimeError, 'No content changes'):
             self.invoke(previous)
-        self.assertEqual(len(self.github.drafts), 3)
+        self.assertEqual(len(self.github.drafts), 4)
 
     def test_interrupted_upload_resumes_without_duplicate(self):
         original = self.github.call
@@ -217,7 +219,7 @@ class PublishTests(unittest.TestCase):
             self.invoke()
         self.assertEqual(self.github.patch_order, [])
         self.invoke()
-        self.assertEqual(self.github.patch_order, ['wa-1-1', 'wa-1', 'wa-1-channel'])
+        self.assertEqual(self.github.patch_order, ['wa-1-database', 'wa-1-1', 'wa-1', 'wa-1-channel'])
 
     def test_anonymous_corruption_blocks_latest_and_retry_reconciles(self):
         self.github.reject = p.BASE + 'wa-1/manifest.json'
@@ -226,7 +228,7 @@ class PublishTests(unittest.TestCase):
         self.assertIsNone(self.github.last)
         self.github.reject = None
         self.invoke()
-        self.assertEqual(self.github.patch_order, ['wa-1-1', 'wa-1', 'wa-1-channel'])
+        self.assertEqual(self.github.patch_order, ['wa-1-database', 'wa-1-1', 'wa-1', 'wa-1-channel'])
 
     def test_stale_first_publication_does_not_commit(self):
         with patch.object(self.github, 'previous',
@@ -235,7 +237,7 @@ class PublishTests(unittest.TestCase):
                 self.invoke()
             self.assertEqual(guard.call_count, 2)
         self.assertIsNone(self.github.last)
-        self.assertEqual(self.github.patch_order, ['wa-1-1', 'wa-1'])
+        self.assertEqual(self.github.patch_order, ['wa-1-database', 'wa-1-1', 'wa-1'])
 
     def test_wrong_pinned_key_or_commit_stops_before_network(self):
         with self.assertRaises(InvalidSignature):
@@ -245,7 +247,7 @@ class PublishTests(unittest.TestCase):
         self.assertFalse(self.github.calls)
 
     def test_bad_preflight_never_writes(self):
-        for attr, bad in [('visible', False), ('enabled', False), ('head', 'b' * 40)]:
+        for attr, bad in [('protected', False), ('visible', False), ('enabled', False), ('head', 'b' * 40)]:
             with patch.object(self.github, attr, bad), self.assertRaises(RuntimeError):
                 self.invoke()
         self.assertTrue(all(method == 'GET' for method, _ in self.github.calls))
@@ -279,7 +281,8 @@ class TransportTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 p.public_bytes(p.LATEST, 2)
 
-    def test_authenticated_redirect_rate_limit_and_write_error_stop(self):
+    @patch.object(p.time, 'sleep')
+    def test_authenticated_redirect_rate_limit_and_write_error_stop(self, sleep):
         for status in (302, 403, 429, 502):
             with patch.object(p.os, 'environ', {'WA_PUBLISH_TOKEN': 'synthetic-only'}), \
                     patch.object(p, 'session') as s, self.assertRaises(RuntimeError):

@@ -669,5 +669,179 @@ class Case(unittest.TestCase):
         self.assertIsNone(current(self.root))
 
 
+    def test_mismatched_restored_generation_with_consistent_seal(self):
+        from update import seal
+        self.check(True)
+        folder=self.root/'generations'/self.digest
+        actual=folder/'manifest.json'
+        d=parse(actual.read_bytes())['signed']
+        d['sequence']+=1
+        actual.write_bytes(self.sign(d))
+        folder.with_suffix('.seal').write_bytes(seal(folder))
+        with self.assertRaisesRegex(Refused,'staged manifest'):
+            self.check(reader=Reader(),offline=True)
+        self.assertIsNone(current(self.root))
+
+    def initial_fixture(self, damage=None):
+        import time,zipfile
+        d = parse(self.mdata)['signed']
+        d['previous_channel_sha256']=None
+        signed = self.sign(d)
+        c = parse(self.origin.urls[CHANNEL])['signed']
+        self.digest = c['manifest_sha256'] = sha(signed)
+        c['manifest_size'] = len(signed)
+        pointer = self.sign(c)
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream,'w') as z:
+            z.writestr('manifest.json',signed if damage!='manifest' else b'X'*len(signed))
+            z.writestr('inventory.json',canonical(d))
+            for name in ('NOTICE','LICENSE','DATABASE.md'):
+                z.writestr(name,b'fixture')
+            for row in self.files.values():
+                data = self.origin.urls[row['url']]
+                z.writestr('objects/'+row['sha256']+'.gz',data if damage!='member' else b'X'*len(data))
+            if damage=='extra':
+                z.writestr('../oops',b'unexpected')
+        blob=stream.getvalue()
+        self.initial_url=ASSET+'1-database/database.zip'
+        self.origin.urls[self.initial_url]=blob if damage!='body' else blob[:-1]+b'!'
+        self.ticket=self.sign({**{k:c[k] for k in ('schema','sequence','valhalla','sources','osm')},
+             'channel':base64.b64encode(pointer).decode(),'archive_size':len(blob),'archive_sha256':sha(blob),
+             'purpose':'wa-initial-v1','expires':int(time.time())+(-1 if damage=='expired' else 3600)})
+        self.amount=len(blob)
+        self.consent=f'{self.digest}:{len(blob)}'
+
+    def bootstrap(self,approval=None,budget=None):
+        from update import initial_install
+        self.http=HTTP(budget)
+        self.http.opener=self.origin
+        self.report={}
+        initial_install(self.root,self.key,self.http,self.report,self.ticket,approval)
+
+    def test_first_install_meter_activation_and_transition(self):
+        self.initial_fixture()
+        with self.assertRaisesRegex(Refused,'approval'):
+            self.bootstrap()
+        self.assertEqual(self.report['approval_required'],self.consent)
+        with self.assertRaisesRegex(Refused,'metered'):
+            self.bootstrap(self.consent,self.amount-1)
+        self.assertEqual(self.origin.requests,[])
+        self.bootstrap(self.consent,self.amount)
+        self.assertEqual(self.http.received['payload'],self.amount)
+        self.assertEqual(self.report['status'],'staged')
+        self.assertIsNone(current(self.root))
+        self.check(reader=Reader(),offline=True)
+        self.assertEqual(current(self.root),self.digest)
+        with self.assertRaisesRegex(Refused,'fresh'):
+            self.bootstrap(self.consent)
+        with self.assertRaisesRegex(Refused,'rollback'):
+            self.check()
+        self.publish(2)
+        self.check(reader=Reader())
+        self.assertEqual(current(self.root),self.digest)
+        self.assertEqual(self.http.received['payload'],0)
+
+    def test_initial_expired_invalid_interrupted_and_tampered(self):
+        self.initial_fixture('expired')
+        with self.assertRaisesRegex(Refused,'expired'):
+            self.bootstrap(self.consent)
+        self.initial_fixture()
+        changed=parse(self.ticket)
+        changed['signed']['archive_size']+=1
+        self.ticket=canonical(changed)
+        with self.assertRaises(InvalidSignature):
+            self.bootstrap(self.consent)
+        self.assertFalse(self.origin.requests)
+        for damage in ('body','manifest','member','extra'):
+            self.initial_fixture(damage)
+            with self.assertRaises(Refused):
+                self.bootstrap(self.consent)
+        self.initial_fixture()
+        self.origin.cut=self.initial_url
+        with self.assertRaises(EOFError):
+            self.bootstrap(self.consent)
+        self.assertEqual(self.http.received['payload'],self.amount//2)
+        self.assertFalse((self.root/'channel.json').exists())
+        self.assertIsNone(current(self.root))
+        self.origin.cut=None
+        cut = self.amount//2
+        remaining = self.amount-cut
+        with self.assertRaisesRegex(Refused,'approval'):
+            self.bootstrap(self.consent)
+        resume = f'{self.digest}:{remaining}'
+        self.assertEqual(self.report['approval_required'],resume)
+        self.assertEqual(self.report['payload_required'],remaining)
+        with self.assertRaisesRegex(Refused,'metered'):
+            self.bootstrap(resume,remaining-1)
+        self.assertEqual(self.http.received['payload'],0)
+        self.origin.ignore_range=True
+        with self.assertRaisesRegex(Refused,'Range'):
+            self.bootstrap(resume,remaining)
+        self.assertEqual(self.http.received['payload'],0)
+        self.assertFalse((self.root/'channel.json').exists())
+        self.origin.ignore_range=False
+        self.bootstrap(resume,remaining)
+        self.assertEqual(self.origin.requests[-2:],[(self.initial_url,cut)]*2)
+        self.assertEqual(self.http.received['payload'],remaining)
+        self.assertEqual(self.report['status'],'staged')
+        self.assertFalse(list(self.root.glob('initial-*')))
+
+    def test_initial_resume_rejects_local_changes_and_bad_tail(self):
+        self.initial_fixture()
+        self.origin.cut=self.initial_url
+        with self.assertRaises(EOFError):
+            self.bootstrap(self.consent)
+        part, = self.root.glob('initial-*.part')
+        cut = part.stat().st_size
+        with part.open('r+b') as fp:
+            fp.write(b'!')
+        self.origin.requests.clear()
+        with self.assertRaisesRegex(Refused,'prefix'):
+            self.bootstrap(self.consent)
+        self.assertFalse(self.origin.requests)
+        self.assertFalse(part.exists())
+        with self.assertRaises(EOFError):
+            self.bootstrap(self.consent)
+        self.origin.cut=None
+        self.origin.urls[self.initial_url]=self.origin.urls[self.initial_url][:-1]+b'!'
+        with self.assertRaisesRegex(Refused,'hash'):
+            self.bootstrap(f'{self.digest}:{self.amount-cut}')
+        self.assertFalse((self.root/'channel.json').exists())
+        self.assertFalse(list((self.root/'generations').iterdir()))
+        self.assertFalse(part.exists())
+
+    def test_initial_disk_reserve_and_verified_local_retry(self):
+        from types import SimpleNamespace
+        self.initial_fixture()
+        available = SimpleNamespace(free=(64 << 20)+2*self.amount)
+        low = SimpleNamespace(free=available.free-1)
+        with patch('update.shutil.disk_usage',return_value=low):
+            with self.assertRaisesRegex(Refused,'disk'):
+                self.bootstrap(self.consent)
+        self.assertFalse(self.origin.requests)
+        with patch('update.shutil.disk_usage',side_effect=[available, low]):
+            with self.assertRaisesRegex(Refused,'disk'):
+                self.bootstrap(self.consent)
+        self.assertFalse((self.root/'channel.json').exists())
+        self.assertEqual(self.http.received['payload'],self.amount)
+        self.bootstrap(f'{self.digest}:0',budget=0)
+        self.assertEqual(self.http.received['payload'],0)
+        self.assertEqual(self.report['status'],'staged')
+        self.assertEqual(self.origin.requests,[(self.initial_url,0)])
+
+    def test_initial_expiry_during_transfer_blocks_install(self):
+        self.initial_fixture()
+        expiry=parse(self.ticket)['signed']['expires']
+        def clock():
+            return expiry if self.origin.requests else expiry-60
+        with patch('update.time.time',side_effect=clock):
+            with self.assertRaisesRegex(Refused,'expired'):
+                self.bootstrap(self.consent)
+        self.assertFalse((self.root/'channel.json').exists())
+        self.assertFalse(list((self.root/'generations').iterdir()))
+        self.assertFalse(list((self.root/'objects').iterdir()))
+        self.assertIsNone(current(self.root))
+
+
 if __name__ == "__main__":
     unittest.main()

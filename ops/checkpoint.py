@@ -94,12 +94,7 @@ def main():
     if kind!='candidate':
         directory,leaf=key.rsplit('/',1)
         mirror=f'{directory}/recovery/{leaf}'
-    if op=='restore':
-        # Separate operator action after an outage. No automatic failover or replace.
-        check(re.fullmatch('[a-f0-9]{64}',env['WA_EXPECTED']),'missing independently held digest')
-        store.get(mirror,path,limit)
-        store.create(key,path,env['WA_EXPECTED'],limit)
-    elif op=='put':
+    if op=='put':
         expected=digest(path)
         # For signed data the storage worker receives a separate, pre-recorded
         # control-plane pin. Never derive approval from the file being uploaded.
@@ -111,14 +106,35 @@ def main():
             store.create(mirror,path,expected,limit)
         store.create(key,path,expected,limit)
         print(kind,'verified SHA-256',expected)
-    else:
-        store.get(key,path,limit)
-        check(digest(path)==env.get('WA_EXPECTED'),'unexpected checkpoint')
-        if kind in ('pending','prior'):
-            with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
-                other=Path(tmp)/'pending'
+        return
+
+    # A failed GET or a mismatch on either copy must leave no local input
+    # for a later phase. Keep any prior handoff untouched, even on a race.
+    expected=env.get('WA_EXPECTED','')
+    check(re.fullmatch('[a-f0-9]{64}',expected),'missing independently held digest')
+    check(not os.path.lexists(path),'checkpoint destination exists')
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged=Path(tmp)/'staged'
+        if op=='restore':
+            # Explicit recovery only. create() checks the independent digest
+            # before conditional PUT and reconciles it with a full readback.
+            store.get(mirror,staged,limit)
+            store.create(key,staged,expected,limit)
+        else:
+            store.get(key,staged,limit)
+            check(digest(staged)==expected,'unexpected checkpoint')
+            if kind in ('pending','prior'):
+                other=Path(tmp)/'mirror'
                 store.get(mirror,other,limit)
-                check(digest(other)==env['WA_EXPECTED'],'backup mismatch')
+                check(digest(other)==expected,'backup mismatch')
+        with staged.open('rb') as source:
+            os.fsync(source.fileno())
+        os.link(staged,path)
+        directory_fd=os.open(path.parent,os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
 
 
 if __name__=='__main__':

@@ -36,9 +36,11 @@ class TransferBudget(unittest.TestCase):
         self.assertEqual(report['reasons'], [])
         self.assertEqual(report['delta_projection']['patches'], 1)
         out = self.root/'next'
-        manifest.assemble(self.inv, old, manifest.watermarks(report), 'f'*40, self.feed,
-                          out, self.seed.sign, self.pin, donors=self.feed,
-                          expected_deltas=report['delta_projection'])
+        body = manifest.plan(self.inv, old, manifest.watermarks(report), 'f'*40, self.feed,
+                             out, donors=self.feed, expected_deltas=report['delta_projection'])
+        body.update(previous_channel_sha256=protocol.sha((initial/'channel.json').read_bytes()),
+                    audit_sha256=protocol.sha(protocol.canonical(report)))
+        manifest.seal(body, out, self.seed.sign, self.pin)
         plan = report['transfer']
         m = (out/'manifest.json').stat().st_size
         c = (out/'channel.json').stat().st_size
