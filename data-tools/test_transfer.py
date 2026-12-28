@@ -5,17 +5,15 @@ import unittest
 
 import manifest
 import object_delta
-import pipeline
+import change_plan
 import protocol
-import test_pipeline
+from transfer_fixture import TransferFixture
 
 
-class TransferBudget(unittest.TestCase):
-    setUp = test_pipeline.PipelineTests.setUp
-    add = test_pipeline.PipelineTests.add
+class TransferBudget(TransferFixture, unittest.TestCase):
 
     def budget(self, old):
-        report = pipeline.compare(old, self.inv)
+        report = change_plan.compare(old, self.inv)
         recipes, stats = object_delta.prepare(old, self.inv, report, self.feed, self.feed)
         report.update(delta_projection=stats, sources={
             'osm': dict(timestamp='2026-12-12T00:00:00Z', sequence=264, sha256='f'*64),

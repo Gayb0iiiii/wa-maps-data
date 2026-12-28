@@ -166,6 +166,10 @@ def account_transfer(inv, prev, report, recipes):
         return
     # Fixed-width identifiers give exact encoded lengths before the release commit is known.
     body, _ = layout(inv, prev, watermarks(report), '0'*40, recipes)
+    measure_transfer(body, report)
+
+
+def measure_transfer(body, report):
     target = envelope_size(body)
     channel_bytes = envelope_size(pointer(body, target, '0'*64))
     metadata = target + channel_bytes
@@ -182,7 +186,7 @@ def account_transfer(inv, prev, report, recipes):
         report['reasons'].append('over 500 MB including metadata')
 
 
-def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, expected_deltas=None):
+def plan(inv,prev,sources,commit,feed,bundle, *, donors=None, expected_deltas=None):
     """Called only by the private release runner after gates and change checks."""
     require(re.fullmatch('[0-9a-f]{40}',commit),'commit required')
     check_files(inv['files'])
@@ -209,6 +213,13 @@ def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, ex
             file = patch['sha256']+'.gz'
             shutil.copyfile(feed/'objects'/file, bundle/'objects'/file)
             verify_object(bundle/'objects'/file, patch)
+    return body
+
+
+def seal(body,bundle,sign,public):
+    seq=body['sequence']
+    by_raw={r['sha256']:r for r in body['files'].values() if r['version']==seq}
+    recipes=body.get('deltas',{})
     target=envelope(body,sign)
     ptr=envelope(pointer(body,len(target),sha(target)),sign)
     manifest(target,channel(ptr,public),public)
@@ -218,3 +229,8 @@ def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, ex
                 new_objects=len(by_raw)+len(recipes),
                 new_compressed_bytes=(sum(v['size'] for v in by_raw.values())+
                                       sum(r['patch']['size'] for r in recipes.values())))
+
+
+def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, expected_deltas=None):
+    body=plan(inv,prev,sources,commit,feed,bundle,donors=donors,expected_deltas=expected_deltas)
+    return seal(body,bundle,sign,public)

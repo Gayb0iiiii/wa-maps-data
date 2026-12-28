@@ -50,18 +50,22 @@ def session(env):
     progress('issuer configuration')
     issuer = env['WA_REHEARSAL_ISSUER']
     check(re.fullmatch(r'https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev',issuer), 'invalid issuer')
+    return exchange(env, issuer, issuer+'/session')
+
+
+def exchange(env, audience, target):
     progress('GitHub identity endpoint')
     endpoint = env['ACTIONS_ID_TOKEN_REQUEST_URL']
     check(urllib.parse.urlsplit(endpoint).hostname.endswith('.actions.githubusercontent.com'),
           'unexpected identity endpoint')
-    url = endpoint + ('&' if '?' in endpoint else '?') + 'audience=' + urllib.parse.quote(issuer,safe='')
+    url = endpoint + ('&' if '?' in endpoint else '?') + 'audience=' + urllib.parse.quote(audience,safe='')
     progress('GitHub identity request')
     token = request(url,env['ACTIONS_ID_TOKEN_REQUEST_TOKEN'],'GET')['value']
     progress('identity response format')
     check(re.fullmatch(r'[A-Za-z0-9_.-]+',token),'invalid token')
     print('::add-mask::'+token,flush=True)
     progress('Worker exchange')
-    data = request(issuer+'/session',token,'POST')
+    data = request(target,token,'POST')
     progress('temporary session format')
     check(data['account']==env['R2_ACCOUNT'], 'account mismatch')
     creds = {}

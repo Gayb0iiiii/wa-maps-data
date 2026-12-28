@@ -177,6 +177,9 @@ def main():
             pub=bytes.fromhex((ROOT/'publisher.pub.hex').read_text().strip())
         old,predecessor=previous(pub)
         print('Prior signed release',old.get('sequence','none, comparing to starter baseline'),flush=True)
+        if 'sequence' in old:
+            from publish import hydrate
+            hydrate(cache,old)
         report=build(cache,work,old)
         report['previous_channel_sha256']=predecessor
         summary={k:v for k,v in report.items() if k not in ('changed','removed','sources','component_diagnostics')}

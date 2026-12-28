@@ -435,6 +435,70 @@ def run(root, key, http, report, approval=None, supervisor=None, offline=False, 
     report["status"] = activate(root, digest, supervisor) if supervisor else "staged"
 
 
+def initial_install(root, key, http, report, ticket, approval=None, supervisor=None):
+    """Explicit sequence-one bootstrap only. Never replace a trusted channel or active install."""
+    import zipfile
+    from protocol import ASSET, COMMON, HASH, integer
+    require(not current(root) and not any(os.path.lexists(root/n) for n in
+            ('channel.json','transaction.json','previous')), "initial install requires a fresh client")
+    auth = verify(ticket,key)
+    require(auth['purpose']=='wa-initial-v1' and auth['sequence']==1 and
+            type(auth['expires']) is int and time.time()<auth['expires']<=time.time()+7*86400,
+            'invalid or expired initial authorisation')
+    pointer = base64.b64decode(auth['channel'],validate=True)
+    require(len(pointer)<=65536,'oversize initial pointer')
+    c = channel(pointer,key)
+    require(all(canonical(c[k])==canonical(auth[k]) for k in COMMON),'initial pointer mismatch')
+    digest = c['manifest_sha256']
+    require(all(p.name in (digest,digest+'.seal') for p in (root/'generations').iterdir())
+            and all(p.name==digest+'.json' for p in (root/'manifests').iterdir()),
+            'existing generation history')
+    size = auth['archive_size']
+    require(integer(size,500_000_000) and HASH.fullmatch(auth['archive_sha256']), 'bad archive binding')
+    report.update(sequence=1,manifest=digest,payload_required=size,
+                  approval_required=f'{digest}:{size}',reason='complete initial database')
+    require(approval==report['approval_required'],'initial download needs explicit approval')
+    http.allow(size)
+    disk(root,2*size)
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        archive = Path(tmp)/'database.zip'
+        with archive.open('xb') as out:
+            http.transfer(ASSET+'1-database/database.zip',out.write,size,kind='payload')
+        with archive.open('rb') as stream:
+            require(archive.stat().st_size==size and
+                    hashlib.file_digest(stream,'sha256').hexdigest()==auth['archive_sha256'],
+                    'initial archive hash mismatch')
+        with zipfile.ZipFile(archive) as z:
+            def member(name, length):
+                info=z.getinfo(name)
+                require(info.orig_filename==name and info.compress_type==zipfile.ZIP_STORED
+                        and info.file_size==info.compress_size==length,'bad initial member')
+                return z.read(info)
+            signed = member('manifest.json',c['manifest_size'])
+            d = manifest(signed,c,key)
+            require(d['previous_channel_sha256'] is None,'unexpected initial predecessor')
+            unique = {o['sha256']:o for o in d['files'].values()}
+            names = {'objects/'+code+'.gz' for code in unique}
+            names.update(('manifest.json','inventory.json','NOTICE','LICENSE','DATABASE.md'))
+            require(len(z.namelist())==len(names) and set(z.namelist())==names,'bad initial archive set')
+            inventory=canonical(d)
+            require(member('inventory.json',len(inventory))==inventory,'bad initial inventory')
+            disk(root,size+3*sum(o['raw_size'] for o in d['files'].values()))
+            for code,o in unique.items():
+                name='objects/'+code+'.gz'
+                obj=Path(tmp)/(code+'.gz')
+                obj.write_bytes(member(name,o['size']))
+                verify_object(obj,o)
+                obj.replace(root/name)
+            fsync_dir(root/'objects')
+    require(time.time()<auth['expires'],'initial authorisation expired')
+    atomic(root/'manifests'/(digest+'.json'),signed)
+    stage(root,d,digest)
+    require(time.time()<auth['expires'],'initial authorisation expired')
+    atomic(root/'channel.json',pointer)
+    report['status']=activate(root,digest,supervisor) if supervisor else 'staged'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
@@ -444,6 +508,7 @@ def main():
     parser.add_argument("--full-objects", action="store_true", help="replan without optional delta downloads")
     parser.add_argument("--approve", help="explicit MANIFEST_SHA256:BYTES consent")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--initial",type=Path,help="fresh install with a signed initial.json file")
     modes.add_argument("--seed", type=Path)
     modes.add_argument("--seed-install", type=Path)
     modes.add_argument("--offline", action="store_true", help="verify or activate staged data")
@@ -475,7 +540,11 @@ def main():
                     report.update(status="deferred", retry_epoch=last["after"])
                 else:
                     try:
-                        run(root, key, http, report, args.approve, supervisor, full_objects=args.full_objects)
+                        if args.initial:
+                            initial_install(root,key,http,report,limited(args.initial,128*1024),
+                                            args.approve,supervisor)
+                        else:
+                            run(root, key, http, report, args.approve, supervisor, full_objects=args.full_objects)
                     except Exception:
                         fails = min(last["fails"]+1, 8)
                         atomic(delay, canonical({"after": int(time.time()) +

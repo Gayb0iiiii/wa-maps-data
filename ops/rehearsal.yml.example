@@ -1,0 +1,27 @@
+name: WA private storage rehearsal
+on: workflow_dispatch
+permissions: {}
+jobs:
+  test:
+    if: github.repository == 'Gayb0iiiii/wa-maps-data' && github.ref == 'refs/heads/main' && github.ref_protected && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    environment: wa-r2-rehearsal
+    timeout-minutes: 25
+    permissions:
+      id-token: write
+    env:
+      WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
+    steps:
+      - name: Verify approved public checkout
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$WA_APPROVED_COMMIT"
+          git init -q .
+          git fetch -q --no-tags --depth=1 https://github.com/Gayb0iiiii/wa-maps-data.git "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify scoped storage and recovery
+        env:
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          WA_REHEARSAL_ISSUER: ${{ vars.WA_REHEARSAL_ISSUER }}
+        run: /usr/bin/python3 -B ops/rehearse.py

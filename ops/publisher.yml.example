@@ -1,0 +1,286 @@
+# INERT until reviewed, provisioned and explicitly moved to .github/workflows.
+name: WA protected publisher
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        options: [prepare, authorize, resume, confirm]
+        required: true
+      sequence:
+        type: string
+        required: true
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: wa-regions-v1
+  cancel-in-progress: false
+env:
+  WA_SEQUENCE: ${{ inputs.sequence }}
+  PYTHONHASHSEED: '0'
+  PYTHONDONTWRITEBYTECODE: '1'
+  OPENBLAS_NUM_THREADS: '1'
+jobs:
+  candidate:
+    if: >-
+      ${{ inputs.operation == 'prepare' &&
+          github.ref == 'refs/heads/main' && github.ref_protected &&
+          github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
+    environment: wa-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
+      WA_PIN_SHA256: ${{ vars.WA_PIN_SHA256 }}
+    steps:
+      - name: Fetch exact public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$WA_SEQUENCE" =~ ^[1-9][0-9]{0,15}$ ]]
+          test "$GITHUB_SHA" = "$WA_APPROVED_COMMIT"
+          test "$GITHUB_REF_PROTECTED" = true
+          git init -q .
+          git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install locked Python 3.12 wheels
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
+      - name: Offline verification
+        run: |
+          python3 -m unittest discover -s data-tools -v
+          python3 -m unittest discover -s client -v
+      - name: Build and test the Valhalla 3.9.3 tile writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update --error-on=any
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkgconf gcc-13 g++-13 \
+            libboost-dev libcurl4-openssl-dev libexpat1-dev libgeos-dev libgeos++-dev libgeotiff-dev \
+            libluajit-5.1-dev luajit liblz4-dev libprotobuf-dev protobuf-compiler libspatialite-dev \
+            libsqlite3-dev libsqlite3-mod-spatialite libssl-dev libtiff-dev spatialite-bin zlib1g-dev \
+            python3-polib python3-requests
+          bash native/build-tiles.sh "$RUNNER_TEMP/wa-native"
+          cat "$RUNNER_TEMP/wa-native/builder.env" >> "$GITHUB_ENV"
+      - run: python3 ops/publisher_storage.py get prior
+        if: inputs.sequence != '1'
+        env:
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          WA_STORAGE_ISSUER: ${{ vars.WA_STORAGE_ISSUER }}
+          WA_EXPECTED: ${{ vars.WA_PRIOR_RECEIPT }}
+      - id: build
+        run: python3 data-tools/hosted.py build
+        env:
+          WA_PRIOR_RECEIPT: ${{ vars.WA_PRIOR_RECEIPT }}
+          WA_REPO_METADATA_TOKEN: ${{ github.token }}
+      - run: python3 ops/publisher_storage.py put candidate
+        if: steps.build.outputs.digest != ''
+        env:
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          WA_EXPECTED: ${{ steps.build.outputs.digest }}
+          WA_STORAGE_ISSUER: ${{ vars.WA_STORAGE_ISSUER }}
+  # Signing is a private offline service boundary. No signing seed in Actions.
+  authorize:
+    if: >-
+      ${{ inputs.operation == 'authorize' &&
+          github.ref == 'refs/heads/main' && github.ref_protected &&
+          github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
+    environment: wa-approve
+    permissions:
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
+      WA_APPROVAL_ISSUER: ${{ vars.WA_APPROVAL_ISSUER }}
+      WA_RECORD_SHA256: ${{ vars.WA_RECORD_SHA256 }}
+      WA_APPROVED_SEQUENCE: ${{ vars.WA_APPROVED_SEQUENCE }}
+    steps:
+      - name: Request one independently pinned approval
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$WA_APPROVED_COMMIT"
+          test "$WA_SEQUENCE" = "$WA_APPROVED_SEQUENCE"
+          git init -q .
+          git fetch -q --depth=1 --no-tags https://github.com/Gayb0iiiii/wa-maps-data.git "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          /usr/bin/python3 -B ops/request_approval.py
+  first:
+    if: >-
+      ${{ inputs.operation == 'resume' &&
+          github.ref == 'refs/heads/main' && github.ref_protected &&
+          github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
+    environment: wa-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
+      WA_PIN_SHA256: ${{ vars.WA_PIN_SHA256 }}
+    outputs:
+      indices: ${{ steps.inspect.outputs.indices }}
+    steps:
+      - name: Fetch exact public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$WA_SEQUENCE" =~ ^[1-9][0-9]{0,15}$ ]]
+          test "$GITHUB_SHA" = "$WA_APPROVED_COMMIT"
+          test "$GITHUB_REF_PROTECTED" = true
+          git init -q .
+          git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install locked Python 3.12 wheels
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
+      - run: python3 ops/publisher_storage.py get pending
+        env:
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          WA_EXPECTED: ${{ vars.WA_APPROVED_PENDING }}
+          WA_STORAGE_ISSUER: ${{ vars.WA_STORAGE_ISSUER }}
+      - id: inspect
+        run: python3 data-tools/hosted.py inspect
+      - run: python3 data-tools/hosted.py stage --shard 0
+        env:
+          WA_PUBLISH_TOKEN: ${{ secrets.WA_PUBLISH_TOKEN }}
+  remaining:
+    needs: [first]
+    if: >-
+      ${{ needs.first.outputs.indices != '[]' &&
+          github.ref == 'refs/heads/main' && github.ref_protected &&
+          github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
+    environment: wa-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
+      WA_PIN_SHA256: ${{ vars.WA_PIN_SHA256 }}
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        shard: ${{ fromJSON(needs.first.outputs.indices) }}
+    steps:
+      - name: Fetch exact public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$WA_SEQUENCE" =~ ^[1-9][0-9]{0,15}$ ]]
+          test "$GITHUB_SHA" = "$WA_APPROVED_COMMIT"
+          test "$GITHUB_REF_PROTECTED" = true
+          git init -q .
+          git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install locked Python 3.12 wheels
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
+      - run: python3 ops/publisher_storage.py get pending
+        env:
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          WA_EXPECTED: ${{ vars.WA_APPROVED_PENDING }}
+          WA_STORAGE_ISSUER: ${{ vars.WA_STORAGE_ISSUER }}
+      - run: python3 data-tools/hosted.py stage --shard ${{ matrix.shard }}
+        env:
+          WA_PUBLISH_TOKEN: ${{ secrets.WA_PUBLISH_TOKEN }}
+  finish:
+    needs: [first, remaining]
+    if: >-
+      ${{ !cancelled() && needs.first.result == 'success' &&
+          (needs.remaining.result == 'success' || needs.first.outputs.indices == '[]') &&
+          github.ref == 'refs/heads/main' && github.ref_protected &&
+          github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
+    environment: wa-finish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
+      WA_PIN_SHA256: ${{ vars.WA_PIN_SHA256 }}
+    steps:
+      - name: Fetch exact public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$WA_SEQUENCE" =~ ^[1-9][0-9]{0,15}$ ]]
+          test "$GITHUB_SHA" = "$WA_APPROVED_COMMIT"
+          test "$GITHUB_REF_PROTECTED" = true
+          git init -q .
+          git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install locked Python 3.12 wheels
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
+      - run: python3 ops/publisher_storage.py get pending
+        env:
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          WA_EXPECTED: ${{ vars.WA_APPROVED_PENDING }}
+          WA_STORAGE_ISSUER: ${{ vars.WA_STORAGE_ISSUER }}
+      - run: python3 data-tools/hosted.py finish
+        env:
+          WA_PUBLISH_TOKEN: ${{ secrets.WA_PUBLISH_TOKEN }}
+      - run: python3 ops/publisher_storage.py put receipt
+        env:
+          WA_EXPECTED: ${{ vars.WA_APPROVED_RECEIPT }}
+          WA_RECORDED_RECEIPT: ${{ vars.WA_RECORDED_RECEIPT }}
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          WA_STORAGE_ISSUER: ${{ vars.WA_STORAGE_ISSUER }}
+  confirm:
+    if: >-
+      ${{ inputs.operation == 'confirm' &&
+          github.ref == 'refs/heads/main' && github.ref_protected &&
+          github.repository == 'Gayb0iiiii/wa-maps-data' && github.event.repository.visibility == 'public' }}
+    environment: wa-confirm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      WA_APPROVED_COMMIT: ${{ vars.WA_APPROVED_COMMIT }}
+      WA_PIN_SHA256: ${{ vars.WA_PIN_SHA256 }}
+    steps:
+      - name: Fetch exact public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$WA_SEQUENCE" =~ ^[1-9][0-9]{0,15}$ ]]
+          test "$GITHUB_SHA" = "$WA_APPROVED_COMMIT"
+          test "$GITHUB_REF_PROTECTED" = true
+          git init -q .
+          git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install locked Python 3.12 wheels
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
+      - run: python3 ops/publisher_storage.py get pending
+        env:
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          WA_EXPECTED: ${{ vars.WA_APPROVED_PENDING }}
+          WA_STORAGE_ISSUER: ${{ vars.WA_STORAGE_ISSUER }}
+      - run: python3 data-tools/hosted.py confirm
+        env:
+          WA_CONFIRM_TOKEN: ${{ secrets.WA_CONFIRM_TOKEN }}
+      - run: python3 ops/publisher_storage.py put receipt
+        env:
+          WA_EXPECTED: ${{ vars.WA_APPROVED_RECEIPT }}
+          WA_RECORDED_RECEIPT: ${{ vars.WA_RECORDED_RECEIPT }}
+          R2_ACCOUNT: ${{ vars.R2_ACCOUNT }}
+          WA_STORAGE_ISSUER: ${{ vars.WA_STORAGE_ISSUER }}
