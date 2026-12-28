@@ -4,11 +4,16 @@ The runner owns the exclusive publisher lock and checks signatures. This module
 never reads a signing key, changes repository settings, or deletes an asset.
 """
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
+import base64
+import io
+import tempfile
 import importlib.util
 import os
 import re
 import stat
 import time
+import zipfile
 from collections import defaultdict
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit
@@ -33,7 +38,7 @@ MAX_CHANNEL = 64 * 1024
 HASH = re.compile('[a-f0-9]{64}')
 CDN = {'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}
 ASSET = re.compile(re.escape(BASE) + r'wa-[1-9][0-9]{0,15}(?:-[1-9][0-9]{0,5}/[a-f0-9]{64}\.gz'
-                   r'|/manifest\.json|-channel/channel\.json)')
+                   r'|-database/(?:database\.zip|initial\.json)|/manifest\.json|-channel/channel\.json)')
 NOTICE = ('Offline WA map data. © OpenStreetMap contributors via Geofabrik, '
           '[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). '
           'Historical TOPO250K Roads, © Commonwealth of Australia '
@@ -109,11 +114,12 @@ def public_bytes(url, limit, digest=None, size=None):
 
 
 class GitHub:
-    def __init__(self):
-        self._token = os.environ.get('WA_PUBLISH_TOKEN')
+    def __init__(self, *, readonly=False):
+        self.readonly = readonly
+        self._token = os.environ.get('WA_CONFIRM_TOKEN' if readonly else 'WA_PUBLISH_TOKEN')
         require(self._token and not any(c.isspace() for c in self._token),
-                'WA_PUBLISH_TOKEN is missing or invalid')
-        self.next_write = 0
+                'missing or invalid GitHub credential')
+        self.next_write = time.monotonic() + 9
 
     def call(self, path, method='GET', body=None, upload=None, missing=False):
         # Absolute API addresses are never taken from remote responses.
@@ -127,6 +133,7 @@ class GitHub:
             headers['Content-Type'] = 'application/octet-stream'
         writing = method != 'GET'
         if writing:
+            require(not self.readonly,'read-only reconciliation')
             time.sleep(max(0, self.next_write - time.monotonic()))
             self.next_write = time.monotonic() + 9
         # An uncertain write is reconciled from the draft on the next invocation.
@@ -153,10 +160,12 @@ class GitHub:
         meta = self.call('')
         require(meta.get('full_name') == REPO and meta.get('visibility') == 'public' and
                 meta.get('private') is False and not meta['archived'] and
-                meta.get('permissions', {}).get('push') is True, 'Public writable repo required')
+                (getattr(self,'readonly',False) or meta.get('permissions', {}).get('push') is True), 'Public writable repo required')
         require(self.call('/immutable-releases').get('enabled') is True, 'Immutable releases required')
         branch = quote(meta['default_branch'], safe='')
-        require(self.call('/branches/' + branch)['commit']['sha'] == commit,
+        head = self.call('/branches/' + branch)
+        require(branch == 'main' and head.get('protected') is True, 'Protected main required')
+        require(head['commit']['sha'] == commit,
                 'Approved commit must match default branch head')
 
     def previous(self, sequence, expected, public_key, candidate_files=None):
@@ -210,9 +219,11 @@ class GitHub:
             require(len(records) == 1 and records[0]['immutable'] is True and
                     records[0]['draft'] is False, 'Missing immutable dependency')
 
-    def draft(self, tag, commit, stable, manifest_hash):
+    def draft(self, tag, commit, stable, manifest_hash, verify_only, guard=None):
         # Include drafts, which may be invisible to the by-tag endpoint.
-        text = (NOTICE + '\n\nManifest SHA-256 ' + manifest_hash +
+        seq = tag.split('-')[1]
+        text = (NOTICE + f'\n\n[Complete database]({BASE}wa-{seq}-database/database.zip) '
+                f'[Format and attribution](https://github.com/{REPO}/blob/{commit}/DATABASE.md)' + '\n\nManifest SHA-256 ' + manifest_hash +
                 f'\n\n[Build source and notices](https://github.com/{REPO}/tree/{commit})')
         candidates = self.index()[tag]
         require(len(candidates) <= 1, 'Duplicate releases')
@@ -220,9 +231,12 @@ class GitHub:
             obj = candidates[0]
             require(obj['target_commitish'] == commit and obj['body'].replace('\r\n', '\n') == text and
                     obj['prerelease'] is (not stable), 'Different release already occupies this tag')
-            require(not stable or obj['draft'], 'Stable publication already exists. Verify latest.')
+            require(verify_only or not stable or obj['draft'], 'Stable publication already exists. Verify latest.')
             return obj
+        require(not verify_only, 'Missing completed release')
         require(self.call('/git/ref/tags/' + tag, missing=True) is None, 'Existing tag collision')
+        if guard:
+            guard()
         return self.call('/releases', method='POST',
                          body=dict(tag_name=tag, name=tag, target_commitish=commit, body=text,
                                    draft=True, prerelease=not stable, make_latest='false'))
@@ -238,11 +252,14 @@ class GitHub:
                 return found
         raise RuntimeError('Too many release assets')
 
-    def release(self, tag, assets, commit, manifest_hash, final_guard=None):
+    def release(self, tag, assets, commit, manifest_hash, final_guard=None, *, verify_only=False, draft_guard=None):
         stable = final_guard is not None
-        obj = self.draft(tag, commit, stable, manifest_hash)
+        obj = self.draft(tag, commit, stable, manifest_hash, verify_only, draft_guard)
+        require(not verify_only or obj['draft'] is False, 'Unfinished release')
         require(type(obj['id']) is int and obj['tag_name'] == tag and
                 obj['target_commitish'] == commit, 'Release identity mismatch')
+        if obj['draft'] and draft_guard:
+            draft_guard()
         prefix = '/releases/' + str(obj['id'])
         current = self.asset_list(prefix)
         require(current.keys() <= assets.keys(), 'Unknown draft assets')
@@ -275,6 +292,8 @@ class GitHub:
             self.guard(commit)
             require(self.call('/git/ref/tags/' + tag, missing=True) is None,
                     'Unexpected tag before publication')
+            if draft_guard:
+                draft_guard()
             if stable:
                 final_guard()
             obj = self.call(prefix, method='PATCH', body=dict(draft=False, prerelease=not stable,
@@ -282,11 +301,75 @@ class GitHub:
         require(obj['immutable'] is True and not obj['draft'] and obj['prerelease'] is (not stable)
                 and obj['tag_name'] == tag, 'Published release state unconfirmed')
         require(self.call('/commits/' + tag)['sha'] == commit, 'Wrong release commit')
-        for name, (_, digest, size) in sorted(assets.items()):
+        def verify_public(item):
+            name, (_, digest, size) = item
             public_bytes(BASE + tag + '/' + name, size, digest, size)
+        # Only parallelise small anonymous reads. Every result is required before promotion.
+        if verify_only and len(assets)>1 and max(a[2] for a in assets.values())<=8*1024**2:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(verify_public,sorted(assets.items())))
+        else:
+            for item in sorted(assets.items()):
+                verify_public(item)
 
 
-def publish(bundle: Path, expected_previous_sha256: str | None, commit: str, public_key: bytes):
+def hydrate(cache, old):
+    """Fresh runner only. Trust the verified prior manifest, never ZIP paths or metadata."""
+    directory = cache/f"sequence-{old['sequence']}"
+    if directory.exists() or directory.is_symlink():
+        require(directory.is_dir() and not directory.is_symlink(), 'unsafe prior directory')
+        return
+    protocol.check_files(old['files'],old['sequence'])
+    url = BASE + f"wa-{old['sequence']}-database/database.zip"
+    data = public_bytes(url,512*1024**2)
+    cache.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache) as tmp, zipfile.ZipFile(io.BytesIO(data)) as z:
+        dest = Path(tmp)/'verified'
+        (dest/'objects').mkdir(parents=True)
+        (dest/'atlas').mkdir()
+        expected = {'objects/'+row['sha256']+'.gz' for row in old['files'].values()}
+        expected.update(('manifest.json','inventory.json','NOTICE','LICENSE','DATABASE.md'))
+        require(set(z.namelist())==expected and len(z.namelist())==len(expected), 'database file set')
+        for name, row in old['files'].items():
+            file = 'objects/'+row['sha256']+'.gz'
+            info = z.getinfo(file)
+            require(info.compress_type==zipfile.ZIP_STORED and info.file_size==info.compress_size==row['size'],
+                    'database member size')
+            if not (dest/file).exists():
+                (dest/file).write_bytes(z.read(info))
+            raw = protocol.verify_object(dest/file,row)
+            if name.startswith('atlas/'):
+                (dest/name).write_bytes(raw)
+        dest.rename(directory)
+
+
+def database(bundle, manifest, signed, location):
+    """Build from an explicit allowlist. Never include review data, keys or personal files."""
+    path = location/'database.zip'
+    root = Path(__file__).resolve().parents[1]
+    entries = {'manifest.json': signed, 'inventory.json': protocol.canonical(manifest)}
+    for name in ('DATABASE.md', 'NOTICE', 'LICENSE'):
+        entries[name] = read(root/name, 1024*1024)
+    seen = set()
+    with path.open('xb') as handle, zipfile.ZipFile(handle, 'w') as archive:
+        for name, data in entries.items():
+            archive.writestr(zipfile.ZipInfo(name), data)
+        for key, row in sorted(manifest['files'].items()):
+            name = row['sha256']+'.gz'
+            if name in seen:
+                continue
+            seen.add(name)
+            obj = bundle/'objects'/name
+            protocol.verify_object(obj, row)
+            data = read(obj, row['size'])
+            require(sha(data) == row['sha256'], 'Database object changed')
+            archive.writestr(zipfile.ZipInfo('objects/'+name), data)
+    require(path.stat().st_size <= 512*1024**2, 'Database offer exceeds hosted memory budget')
+    return path, sha(path.read_bytes()), path.stat().st_size
+
+
+def publish(bundle: Path, expected_previous_sha256: str | None, commit: str, public_key: bytes,
+            *, phase='full', shard=None):
     """Publish a verified signed bundle under a runner-wide exclusive lock."""
     require(re.fullmatch('[0-9a-f]{40}', commit), 'Full commit SHA required')
     require(expected_previous_sha256 is None or HASH.fullmatch(expected_previous_sha256),
@@ -320,19 +403,62 @@ def publish(bundle: Path, expected_previous_sha256: str | None, commit: str, pub
             protocol.verify_object(path, row)
             shards[match[1]][name] = (path, digest, size)
     require(all(len(files) <= 800 for files in shards.values()), 'Oversize shard')
-    api = GitHub()
+    require(phase in ('full','stage','finish','confirm'), 'Unknown publication phase')
+    tags = sorted(shards)
+    require((phase == 'stage' and type(shard) is int and 0 <= shard < max(1,len(tags)))
+            or (phase != 'stage' and shard is None), 'Invalid shard selection')
+    api = GitHub(readonly=phase=='confirm')
     api.guard(commit)
-    previous = api.previous(n, expected_previous_sha256, public_key, manifest['files'])
+    confirming = phase == 'confirm'
+    if confirming:
+        require(api.call('/releases/latest')['tag_name'] == f'wa-{n}-channel', 'Manual reconciliation needed')
+        previous = set()
+    else:
+        previous = api.previous(n, expected_previous_sha256, public_key, manifest['files'])
     api.verify_reuse(reused)
     for url, digest, size in sorted(reused - previous):
         public_bytes(url, size, digest, size)
+    # The first visible asset must itself fulfil the complete database offer.
+    # Recreate the same ZIP on restart, never trust a cached extra member.
+    with tempfile.TemporaryDirectory(dir=bundle) as tmp:
+        location = Path(tmp)
+        for url, digest, size in reused:
+            path = bundle/'objects'/(digest+'.gz')
+            if not path.exists():
+                with path.open('xb') as out:
+                    out.write(public_bytes(url,size,digest,size))
+        offer = database(bundle, manifest, manifest_data, location)
+        verify = phase in ('finish','confirm')
+        contents = {'database.zip':offer}
+        initial = bundle/'initial.json'
+        ticket_guard = None
+        if initial.exists():
+            data = read(initial,128*1024)
+            auth = protocol.verify(data,public_key)
+            require(n==auth['sequence']==1 and auth['purpose']=='wa-initial-v1'
+                    and all(protocol.canonical(auth[k])==protocol.canonical(channel[k]) for k in protocol.COMMON)
+                    and type(auth['expires']) is int and offer[2] <= 500_000_000
+                    and (auth['archive_sha256'],auth['archive_size']) == offer[1:]
+                    and base64.b64decode(auth['channel'],validate=True)==channel_data,
+                    'initial offer mismatch')
+            def ticket_guard():
+                # Allow for the final PATCH timeout. Immutable releases remain verifiable after expiry.
+                now = time.time()
+                require(now + 180 < auth['expires'] <= now + 7*86400, 'initial ticket expires too soon')
+            contents['initial.json'] = (initial,sha(data),len(data))
+        api.release(f'wa-{n}-database', contents, commit, sha(manifest_data),
+                    draft_guard=ticket_guard, verify_only=verify or (phase == 'stage' and shard != 0))
+    if phase == 'stage':
+        if tags:
+            api.release(tags[shard], shards[tags[shard]], commit, sha(manifest_data))
+        return 'Staged only'
     for tag, assets in sorted(shards.items()):
-        api.release(tag, assets, commit, sha(manifest_data))
+        api.release(tag, assets, commit, sha(manifest_data), verify_only=verify)
     api.release(f'wa-{n}', {'manifest.json': (manifest_file, sha(manifest_data), len(manifest_data))},
-                commit, sha(manifest_data))
+                commit, sha(manifest_data), verify_only=confirming)
     tag = f'wa-{n}-channel'
     api.release(tag, {'channel.json': (channel_file, sha(channel_data), len(channel_data))}, commit,
-                sha(manifest_data), final_guard=lambda: api.previous(n, expected_previous_sha256, public_key))
+                sha(manifest_data), verify_only=confirming, final_guard=lambda: api.previous(n, expected_previous_sha256, public_key))
     require(api.call('/releases/latest')['tag_name'] == tag, 'Latest pointer unconfirmed')
     public_bytes(LATEST, MAX_CHANNEL, sha(channel_data), len(channel_data))
     return WEB + 'tag/' + tag
