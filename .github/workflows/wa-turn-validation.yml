@@ -1,0 +1,60 @@
+# Disposable public test for a single review branch. No credentials or releases.
+name: WA conditional routing verification
+on:
+  push:
+    branches: [validation/wa-turns-1553eb63]
+permissions: {}
+concurrency:
+  group: wa-regions-v1
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.repository == 'Gayb0iiiii/wa-maps-data' && github.ref == 'refs/heads/validation/wa-turns-1553eb63' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      PYTHONHASHSEED: '0'
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Fetch exact public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install locked Python 3.12 wheels
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
+      - name: Offline verification
+        run: |
+          python3 -m unittest discover -s data-tools -v
+          python3 -m unittest discover -s client -v
+      - name: Verify commit-pinned starter archive and every inventoried atlas file
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 data-tools/starter_archive.py --cache "$RUNNER_TEMP/wa-cache"
+      - name: Build and test the Valhalla 3.9.3 tile writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update --error-on=any
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkgconf gcc-13 g++-13 \
+            libboost-dev libcurl4-openssl-dev libexpat1-dev libgeos-dev libgeos++-dev libgeotiff-dev \
+            libluajit-5.1-dev luajit liblz4-dev libprotobuf-dev protobuf-compiler libspatialite-dev \
+            libsqlite3-dev libsqlite3-mod-spatialite libssl-dev libtiff-dev spatialite-bin zlib1g-dev \
+            python3-polib python3-requests
+          bash native/build-tiles.sh "$RUNNER_TEMP/wa-native"
+          cat "$RUNNER_TEMP/wa-native/builder.env" >> "$GITHUB_ENV"
+      - name: Validate 18 timed route cases against the native writer
+        run: python3 data-tools/turn_probe.py
+      - name: Validate WA snapshot and regional build
+        run: |
+          python3 data-tools/pipeline.py --cache "$RUNNER_TEMP/wa-cache"
+          test -d "$RUNNER_TEMP/wa-cache/starter/atlas"
