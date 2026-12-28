@@ -43,13 +43,13 @@ Map layer rows are stable-sorted before hashing. For JSON atlas comparisons sema
 
 The existing Perth automation is the only schedule. It may invoke the manual dispatch once on main or update build-request.json once per Perth date with the date and public source state to trigger the workflow through the push event. Do not do both. Keep every invocation free of secrets, user paths and device data. Inspect the actual run and its final log. Save effective public watermarks and comparison results in history. The job has read-only permissions, no credentials for signing or uploading and no persistent artifact storage. A fresh hosted runner must bootstrap a new server-side snapshot. The locked persistent runner can apply sequential verified diffs and retain a verified GA cache. On a fresh runner GA refresh failure blocks the build.
 
-Reject payload plans above 25 MiB, churn above 20 percent of all components, churn of more than 25 percent of a layer and more than five keys, or deletions above one percent and more than four keys. These are initial conservative publisher settings. A hold is a failure for publication. Inspect source changes, track provenance, graph determinism and byte counts. Large migrations also require separate explicit approval. No approval permits a corrupt or non-reproducible generation.
+Reject aggregate compressed payload plans above 500,000,000 bytes (500 MB), churn above 20 percent of all components, churn of more than 25 percent of a layer and more than five keys, or deletions above one percent and more than four keys. These are initial conservative publisher settings. A hold is a failure for publication. Inspect source changes, track provenance, graph determinism and byte counts. Large migrations also require separate explicit approval. No approval permits a corrupt or non-reproducible generation.
 
 ## Repeat-build and transfer diagnostics
 
 Both native builds use the identical configuration bytes, absolute verified PBF input, single-thread invocation and freshly recreated graph working directory. Neither graph is edited. The repeat result retains raw/body hashes and bounded byte-offset ranges for differing tile bodies, plus samples of header-only mismatches. The exact-byte requirement remains mandatory.
 
-The transfer estimate follows the actual immutable compressed digest selected by the manifest assembler, not just raw content equality. It reports unique compressed bytes by layer, logical files skipped and the fallback bytes if graph body reconstruction fails. Body reuse requires a same-key prior body fingerprint, equal raw length, a valid native-prefix hint and the exact candidate gzip selection. The client still independently verifies every target hash. These are projections for a fully verified predecessor cache, excluding metadata and transport overhead; the 25 MiB gate is unchanged.
+The transfer estimate follows the actual immutable compressed digest selected by the manifest assembler, not just raw content equality. It reports unique compressed bytes by layer, logical files skipped and the fallback bytes if graph body reconstruction fails. Body reuse requires a same-key prior body fingerprint, equal raw length, a valid native-prefix hint and the exact candidate gzip selection. The client still independently verifies every target hash. These are projections for a fully verified predecessor cache, excluding metadata and transport overhead; the 500 MB ceiling applies before optional delta savings.
 
 For stable atlas identity and source-level comparisons, place a copy of the original starter's `web/atlas` directory at `<cache>/starter/atlas` (or use the previous signed generation's `<cache>/sequence-N/atlas`). Every file must match its existing inventory entry before use; missing or altered bytes do not create a new baseline. Named group inheritance requires unique identical original source membership and title. No grouping, geometry, restriction or provenance is discarded. If atlas components changed and the prior atlas bytes are unavailable, hold the candidate rather than silently stabilising against a different baseline. This deliberately requires provisioning the verified starter atlas on a persistent publisher; a clean hosted validator can still produce held-build diagnostics.
 
@@ -106,7 +106,7 @@ its full target and compare the plan digest before packaging. Patch assets
 are verified alongside the full objects in separate release shards.
 
 The report's `payload_bytes`, `fallback_payload_bytes`, churn counts and
-25 MiB hold retain their original definitions. The separate `delta_projection`
+500 MB hold use the full-object plan after verified local reuse. The separate `delta_projection`
 gives whole bytes still needed, patch bytes, total payload, per-layer totals,
 missing donors, recipe count and digest, and incremental manifest bytes.
 It assumes a compatible verified predecessor without partial downloads.

@@ -6,6 +6,19 @@ def entry(raw, compressed, size=100, raw_size=1000, **kwargs):
     return dict(raw_sha256=raw, sha256=compressed, size=size, raw_size=raw_size, **kwargs)
 
 class TransferTests(unittest.TestCase):
+    def test_decimal_payload_ceiling_counts_unique_objects(self):
+        old = {'files': {f'features/{i}.jsonl': entry(f'old{i}', f'a{i}') for i in range(30)}}
+        new = {'files': dict(old['files'])}
+        for i in range(4):
+            new['files'][f'features/{i}.jsonl'] = entry(f'new{i}', f'b{i}', 125_000_000, 130_000_000)
+        new['files']['features/4.jsonl'] = new['files']['features/0.jsonl']
+        result = compare(old,new)
+        self.assertEqual(result['payload_bytes'],500_000_000)
+        self.assertEqual(result['reasons'],[])
+        self.assertTrue(result['client_approval_required'])
+        new['files']['features/1.jsonl']['size'] += 1
+        self.assertEqual(compare(old,new)['reasons'],['over 500 MB'])
+
     def test_starter_requires_exact_compressed_object(self):
         old = {'files': {'atlas/index.json': entry('raw', 'old')}}
         new = {'files': {'atlas/index.json': entry('raw', 'new', 101)}}
@@ -23,7 +36,7 @@ class TransferTests(unittest.TestCase):
         old = {'files': {name: entry('old', 'a', semantic_sha256='f'*64)}}
         new = {'files': {name: entry('new','b',26*1024**2, raw_size=1001, reuse_body=hint, semantic_sha256='f'*64)}}
         result = compare(old,new)
-        self.assertIn('over 25 MiB', result['reasons'])
+        self.assertEqual(result['payload_bytes'],26*1024**2)
         self.assertEqual(result['local_tiles'], 0)
         new['files'][name]['raw_size'] = 1000
         result = compare(old,new)
@@ -55,7 +68,7 @@ class TransferTests(unittest.TestCase):
                 new = {'files': {path: entry('new','b',26*1024**2, reuse_body=hint, **fields)}}
                 result = compare(old,new)
                 self.assertEqual(result['payload_bytes'],26*1024**2)
-                self.assertIn('over 25 MiB',result['reasons'])
+                self.assertNotIn('over 500 MB',result['reasons'])
                 self.assertEqual(result['local_tiles'],0)
 
     def test_conflicting_compressed_metadata_cannot_be_deduplicated(self):

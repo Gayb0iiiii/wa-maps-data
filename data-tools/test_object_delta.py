@@ -133,8 +133,13 @@ class DeltaTests(unittest.TestCase):
         del self.new['files'][self.name]
         self.report = compare(self.old, self.new)
         self.assertEqual(self.plan()[1]['patches'], 0)
-        self.new['files'][self.name] = dict(self.target, size=25*1024**2+1)
+        # Four distinct in-bounds objects exceed the aggregate ceiling by one byte.
+        for i in range(4):
+            name = self.name if i == 0 else f'tiles/0/001/{333+i}.gph'
+            self.new['files'][name] = dict(self.target, sha256=sha(bytes([i])),
+                                          raw_sha256=sha(bytes([i, i])), raw_size=130_000_000,
+                                          size=125_000_000 + (i == 0))
         self.report = compare(self.old,self.new)
         next((self.prior/'objects').iterdir()).unlink()
-        self.assertIn('over 25 MiB', self.report['reasons'])
-        self.assertEqual(self.plan()[1]['payload_bytes'],25*1024**2+1)
+        self.assertIn('over 500 MB', self.report['reasons'])
+        self.assertEqual(self.plan()[1]['payload_bytes'],500_000_001)

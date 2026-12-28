@@ -87,7 +87,7 @@ def compare(old, new, *, pack=None):
     prior = Counter(k.split('/')[0] for k in a)
     reasons = []
     if not a or not b: reasons.append('empty generation')
-    if sum(need.values()) > 25 * 1024**2: reasons.append('over 25 MiB')
+    if sum(need.values()) > 500_000_000: reasons.append('over 500 MB')
     if len(relevant) + len(removed) > .20 * len(a): reasons.append('statewide component churn')
     for layer, count in counts.items():
         if count > max(5, prior[layer]*.25): reasons.append(layer + ' churn')
