@@ -16,7 +16,7 @@ from atlas_identity import verified_atlas
 
 INVENTORY = Path(__file__).resolve().parents[1] / 'baseline-inventory.json'
 INVENTORY_SHA256 = 'f633e73b2691b4db1817053f57cf28cc4c77c95c2fc4bdab98b8b488a2752715'
-COMMIT = 'd24811af2c21a1eab58ffdcd09553c23a51e6fc7'
+COMMIT = 'b231c10923c82dae328ee17a2c2cb7b05abbbec5'
 ZIP_SIZE = 7_865_312
 ZIP_SHA256 = 'b2f1abf084904b09f04f95c44f09109369749c0adfe0543d91fed60467152964'
 

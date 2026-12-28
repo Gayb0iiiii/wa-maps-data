@@ -63,27 +63,25 @@ upstream work.
   and pipeline metadata step receive the ephemeral job token. Permissions
   are limited to `contents: read`. No artifact access, OIDC or write grant.
 
-## Proposed public starter commit
+## Public starter commit
 
-The separate local staging bundle adds only `validation-starter/` on
-`validation/starter-atlas-20261213`, based on main at
-`187da2da994ba37f6805f550857992621591ca3f`. Its proposed commit is
-`d24811af2c21a1eab58ffdcd09553c23a51e6fc7`. It has no workflow changes.
-A push there would make the atlas, matching original generator sources
-and notices public worldwide. There is no automatic expiry. Copies can
-survive branch deletion. This requires explicit approval for redistribution
-and a one-time exception to keeping payloads out of Git. Keep this branch
-out of main and out of the validator branch's ancestry.
+The authorised staging branch `validation/starter-atlas-20261213` adds
+only `validation-starter/` to main at `187da2da994ba37f6805f550857992621591ca3f`.
+GitHub assigned commit `b231c10923c82dae328ee17a2c2cb7b05abbbec5` to the
+reviewed tree `b121b09b39cdaa803a8ad0709bc2751dcfc5a4bc`. Its original
+generator sources, notices and atlas are public with no automatic expiry.
+This one-time staging exception does not change production storage policy.
+The staging branch has no workflow changes and stays outside the validator
+and main histories.
 
 The intended anonymous GET is fixed to the following URL.
 
-    https://raw.githubusercontent.com/Gayb0iiiii/wa-maps-data/d24811af2c21a1eab58ffdcd09553c23a51e6fc7/validation-starter/starter-atlas.zip
+    https://raw.githubusercontent.com/Gayb0iiiii/wa-maps-data/b231c10923c82dae328ee17a2c2cb7b05abbbec5/validation-starter/starter-atlas.zip
 
-This local commit has not been staged remotely. If a different transport
-recreates a commit, compare its exact parent, tree, archive and notices,
-review the new full commit ID and retest the pin before any validator push.
-Never substitute a movable branch, user URL, release or arbitrary artifact.
-Confirm anonymous availability of the exact content first.
+The signed-out archive download, committed inventory and 12 staging
+blob IDs matched the reviewed inputs. Recheck any changed commit, parent,
+tree, inventory, archive and notices before updating the full pin. Never
+substitute a movable branch, user URL, release or arbitrary artifact.
 
 The helper rejects redirects and non-200 responses. It bounds the body
 read to one byte beyond 7,865,312 bytes and verifies the exact length and
