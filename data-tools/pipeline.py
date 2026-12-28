@@ -121,8 +121,9 @@ def build(cache, work, old):
     (work/'described.json').write_bytes(protocol.canonical(desc))
     report=compare(old,desc,pack=target/'pack')
     # Measure verified transport separately, retaining the whole-object gate.
-    _, report['delta_projection'] = object_delta.prepare(old, desc, report, donors, feed)
+    recipes, report['delta_projection'] = object_delta.prepare(old, desc, report, donors, feed)
     report['sources']=dict(osm=osm,ga=ga)
+    manifest.account_transfer(desc, old, report, recipes)
     report['baseline_sha256']=protocol.sha(protocol.canonical(old))
     report['baseline_sequence']=old.get('sequence')
     if prior is not None:
