@@ -1,5 +1,6 @@
 """GitHub-hosted publisher. Local files only between the three trust domains."""
 import argparse
+import datetime as dt
 import base64
 import os
 from pathlib import Path
@@ -51,6 +52,22 @@ def pack(folder, path, metadata):
     return sha(path.read_bytes())
 
 
+def regional_watermark(source):
+    """Independently validate the public builder's claims in the networkless signer."""
+    require(type(source) is dict and type(source.get('sequence')) is int
+            and 0 <= source['sequence'] <= 999999999
+            and isinstance(source.get('sha256'),str) and protocol.HASH.fullmatch(source['sha256'])
+            and isinstance(source.get('timestamp'),str)
+            and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z',source['timestamp']),
+            'invalid regional watermark')
+    try:
+        stamp = dt.datetime.fromisoformat(source['timestamp'])
+    except ValueError:
+        raise protocol.Refused('invalid regional watermark') from None
+    require(stamp <= dt.datetime.now(dt.UTC)+dt.timedelta(minutes=5), 'future regional watermark')
+    return source['sequence'], stamp
+
+
 def validate(folder, body, commit, seq):
     require(body['sequence'] == seq and body['commit'] == commit and body['attribution'] == manifest.CREDITS,
             'candidate identity')
@@ -60,6 +77,7 @@ def validate(folder, body, commit, seq):
     require(sha((folder/'audit.json').read_bytes()) == body['audit_sha256'], 'audit changed')
     report = parse((folder/'audit.json').read_bytes())
     require(report['reasons'] == [] and (report['changed'] or report['removed']), 'held candidate')
+    regional_watermark(body['sources']['osm'])
     require(canonical(manifest.watermarks(report)) == canonical(body['sources'])
             and body['osm'] == report['sources']['osm']['timestamp'][:10], 'audit source mismatch')
     prev = body['previous_channel_sha256']
@@ -143,7 +161,12 @@ def recheck(folder, body, old, previous, donors):
             and report['baseline_sha256'] == sha(canonical(old))
             and body['osm'] >= old['osm'], 'wrong signing baseline')
     if previous is not None:
-        require(body['sources']['osm']['timestamp'] >= old['sources']['osm']['timestamp'], 'source rollback')
+        # Regional replication and signed release numbers are independent.
+        # A fresh snapshot and a replay may have different PBF header bytes.
+        n, stamp = regional_watermark(body['sources']['osm'])
+        prior, before = regional_watermark(old['sources']['osm'])
+        require((n == prior and stamp == before) or (n > prior and stamp > before),
+                'conflicting or regressed regional watermark')
     with tempfile.TemporaryDirectory() as tmp:
         pack = Path(tmp)
         for name, row in body['files'].items():

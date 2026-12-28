@@ -304,6 +304,25 @@ class HostedTests(unittest.TestCase):
             self.seal()
         self.assertEqual(self.pipe.tell(),0)
 
+    def test_bad_regional_watermarks_refused_before_key_use(self):
+        self.fixture()
+        source = self.report['sources']['osm']
+        for field, invalid in [('sequence',True),('sequence',-1),('sequence',10**9),
+                               ('timestamp','2026-12-12T29:00:00Z'),('sha256','Z'*64)]:
+            with self.subTest(field=field,invalid=invalid):
+                original = source[field]
+                try:
+                    source[field] = self.body['sources']['osm'][field] = invalid
+                    manifest.account_transfer(self.body,self.old,self.report,{})
+                    self.save()
+                    with self.assertRaisesRegex(Refused,'regional watermark'):
+                        self.seal()
+                    self.assertEqual(self.pipe.tell(),0)
+                    self.assertFalse(self.pending.exists())
+                finally:
+                    source[field] = self.body['sources']['osm'][field] = original
+                    self.pending.unlink(missing_ok=True)
+
     def test_precomputed_recovery_record_matches_confirmed_receipt(self):
         self.fixture()
         self.seal()
@@ -435,6 +454,29 @@ class HostedTests(unittest.TestCase):
         # Independent signer restores donors through the prior database offer.
         with patch.object(p, 'public_bytes', return_value=archive):
             p.hydrate(self.root/'donors',old)
+        # The independent signer cannot trust a builder to enforce replication
+        # progress. Use valid candidate/audit bindings and identical field widths.
+        for n, clock in [(0, '00:00:01'), (1, '00:00:01'), (2, '00:00:00')]:
+            with self.subTest(sequence=n, clock=clock), TemporaryDirectory() as temp:
+                stage = Path(temp)
+                h.unpack(second, stage, h.META)
+                target = parse((stage/'target.json').read_bytes())
+                audit = parse((stage/'audit.json').read_bytes())
+                for data in (target, audit):
+                    data['sources']['osm'].update(sequence=n,timestamp=target['osm']+'T'+clock+'Z')
+                raw = canonical(audit)
+                target['audit_sha256'] = sha(raw)
+                (stage/'audit.json').write_bytes(raw)
+                (stage/'target.json').write_bytes(canonical(target))
+                bad = self.root/('conflict-'+str(n)+'.zip')
+                bound = h.pack(stage,bad,h.META)
+                os.environ['WA_APPROVED_CANDIDATE'] = bound
+                pipe = io.BytesIO(self.key.private_bytes_raw())
+                destination = self.root/('refused-'+str(n)+'.zip')
+                with self.assertRaisesRegex(Refused, 'regional watermark'):
+                    h.sign(bad,destination,bound,COMMIT,2,self.pin,old,previous,pipe)
+                self.assertEqual(pipe.tell(),0)
+                self.assertFalse(destination.exists())
         os.environ['WA_APPROVED_CANDIDATE'] = digest
         h.sign(second, signed, digest, COMMIT, 2, self.pin, old, previous,
                io.BytesIO(self.key.private_bytes_raw()))
