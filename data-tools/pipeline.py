@@ -10,6 +10,8 @@ import sys
 import tempfile
 import os
 import importlib.metadata
+from functools import partial
+import timezones, turn_probe
 
 import download_ga, upstream, regions, restore, qa
 
@@ -73,27 +75,35 @@ def execute(args, cwd, timeout=1800):
     subprocess.run(list(map(str,args)), cwd=cwd,check=True,timeout=timeout)
 
 
-def graph_config(tiles):
+def graph_config(tiles, *, timezone):
     import valhalla
     config = valhalla.get_config(tile_dir=str(tiles), tile_extract='')
     qa.check(config['mjolnir']['tile_dir'] == str(tiles) and config['mjolnir']['tile_extract'] == '',
              'unexpected native graph output path')
+    qa.check(timezone.is_absolute() and timezone.is_file() and not timezone.is_symlink()
+             and timezone.stat().st_size>0,'missing routing timezones')
+    config['mjolnir']['timezone']=str(timezone)
     return protocol.canonical(config)
 
 
 def build(cache, work, old):
     qa.check(sys.version_info[:2]==(3,12) and importlib.metadata.version('pyvalhalla')=='3.9.3','incompatible runtime')
     qa.check(shutil.disk_usage(work).free>5*1024**3, 'building requires 5 GiB free')
+    with tempfile.TemporaryDirectory(dir=work) as probe:
+        turn_probe.probe(Path(probe))
+    timezone=timezones.prepare(cache,work)
+    zone_digest=upstream.sha_file(timezone)
+    configure=partial(graph_config,timezone=timezone)
     osm=upstream.run(cache/'osm', predecessor=old['sources']['osm'] if 'sequence' in old else None)
     ga_root,ga=download_ga.refresh(cache/'ga')
-    print(json.dumps(dict(osm=osm,ga=ga),sort_keys=True),flush=True)
+    print(json.dumps(dict(osm=osm,ga=ga,timezones=timezones.SOURCE),sort_keys=True),flush=True)
     qa.check(osm['timestamp'][:10]>=old['osm'],'OSM rollback')
     if 'sequence' in old:
         qa.check(osm['timestamp']>=old['sources']['osm']['timestamp'],'source rollback')
     pbf=cache/'osm/wa.osm.pbf'
     execute(['bash',HERE/'core.sh',pbf,osm['timestamp'][:10]],work)
     run_tiles=native_executor(execute)
-    config_bytes=build_graph(work,pbf,graph_config,work/'pack/tiles',run_tiles)
+    config_bytes=build_graph(work,pbf,configure,work/'pack/tiles',run_tiles)
     qa.check(upstream.sha_file(pbf)==osm['sha256'],'base changed during build')
     for part in ('geo','gaids'):
         (work/part).symlink_to(ga_root/part)
@@ -122,7 +132,7 @@ def build(cache, work, old):
     report=compare(old,desc,pack=target/'pack')
     # Measure verified transport separately, retaining the whole-object gate.
     recipes, report['delta_projection'] = object_delta.prepare(old, desc, report, donors, feed)
-    report['sources']=dict(osm=osm,ga=ga)
+    report['sources']=dict(osm=osm,ga=ga,timezones=timezones.SOURCE)
     manifest.account_transfer(desc, old, report, recipes)
     report['baseline_sha256']=protocol.sha(protocol.canonical(old))
     report['baseline_sequence']=old.get('sequence')
@@ -142,12 +152,13 @@ def build(cache, work, old):
     if any(k.startswith('tiles/') for k in report['changed']+report['removed']):
         # Build twice from the exact same input. A different graph is never promoted.
         again=work/'repeat'
-        build_graph(work,pbf,graph_config,again,run_tiles,expected_config=config_bytes)
+        build_graph(work,pbf,configure,again,run_tiles,expected_config=config_bytes)
         result=audit.repeat(target/'pack/tiles',again)
         result['config_sha256']=protocol.sha(config_bytes)
         report['repeat']=result
         if result['exact']!=result['total']:
             report['reasons'].append('non-reproducible routing graph')
+    qa.check(upstream.sha_file(timezone)==zone_digest,'timezone database changed during build')
     qa.check(upstream.sha_file(pbf)==osm['sha256'],'input changed before validation finished')
     execute([sys.executable,HERE/'test_change.py',target,feed/'inventory.json'],work)
     report['inventory_sha256']=upstream.sha_file(feed/'inventory.json')

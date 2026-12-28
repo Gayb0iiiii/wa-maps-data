@@ -173,7 +173,7 @@ def route():
     with lock:
         if not actor:actor=valhalla.Actor(valhalla.get_config(tile_dir=str(pack/'tiles'),tile_extract=''))
         try:
-            trip=actor.route(dict(locations=loc,costing='auto',shape_format='polyline6',units='kilometers',costing_options={'auto':{'use_tracks':0,'exclude_unpaved':False}}))['trip']
+            trip=actor.route(dict(locations=loc,date_time={'type':0},costing='auto',shape_format='polyline6',units='kilometers',costing_options={'auto':{'use_tracks':0,'exclude_unpaved':False}}))['trip']
             leg=trip['legs'][0]
             return dict(shape=polyline.decode(leg['shape'],6),steps=[[m['begin_shape_index'],m['instruction']] for m in leg['maneuvers']],km=trip['summary']['length'])
         except RuntimeError:abort(422)

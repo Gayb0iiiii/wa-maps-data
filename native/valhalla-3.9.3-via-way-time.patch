@@ -1,0 +1,58 @@
+diff --git a/src/mjolnir/pbfgraphparser.cc b/src/mjolnir/pbfgraphparser.cc
+index 16464ae..78469ea 100644
+--- a/src/mjolnir/pbfgraphparser.cc
++++ b/src/mjolnir/pbfgraphparser.cc
+@@ -4196,23 +4196,20 @@ struct graph_parser {
+             }
+           }
+         }
+-        // restriction:<vehicle> key exists but it is a simple restriction
+-        // change to a complex restriction with modes.
+-        // or
+-        // restriction = x with except tags; change to a complex
+-        // restriction with modes.
+-        // if probable restriction, change to a complex restriction
+-        if (vias.size() == 0 && (isTypeRestriction || isConditional || isProbable ||
+-                                 (!isTypeRestriction && except.size()))) {
+-
+-          restriction.set_via(0);
+-          vias.push_back(restriction.to());
++        // Parse time domains for real via ways as well as promoted via nodes.
++        const bool via_way = !vias.empty();
++        if (isConditional || (!via_way && (isTypeRestriction || isProbable || !except.empty()))) {
++          if (via_way) {
++            // Match the ordinary complex path below. Keep the ordered via list.
++            osmdata_.via_set.insert(from_way_id);
++          } else {
++            restriction.set_via(0);
++            vias.push_back(restriction.to());
++          }
+           osmdata_.via_set.insert(restriction.to());
+
+           if (isConditional) {
+             restriction.set_modes(modes);
+-            // simple restriction, but is a timed restriction
+-            // change to complex and set date and time info
+             if (condition.empty()) {
+               if (!day_start.empty() && !day_end.empty()) {
+                 condition = day_start + '-' + day_end;
+@@ -4243,6 +4240,9 @@ struct graph_parser {
+                   }
+                   condition += " " + hours;
+                 } else {
++                  if (via_way) {
++                    throw std::runtime_error("Mismatched via-way restriction intervals");
++                  }
+                   return; // should not make it here; has to be bad data.
+                 }
+               } // else
+@@ -4251,6 +4251,9 @@ struct graph_parser {
+             // could have multiple time domains
+             const std::vector<uint64_t> values = get_time_range(condition);
+             if (values.empty()) {
++              if (via_way) {
++                throw std::runtime_error("Unparsed via-way restriction condition");
++              }
+               return; // bad data
+             }
+

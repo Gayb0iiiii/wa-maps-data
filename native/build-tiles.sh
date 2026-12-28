@@ -8,6 +8,8 @@ mkdir -m 700 -- "$1"
 cd "$1"
 patch=$here/valhalla-3.9.3-complexrestriction.patch
 echo "b3d4b067b97322b80b0928c100f38da2839c6a8b4e2f8ec87a41816c65a245f4  $patch" | sha256sum -c -
+via_patch=$here/valhalla-3.9.3-via-way-time.patch
+echo "2cf31605c02cf10d432dc1e6aebbbd1431d3cb50889cfeb0fc21a97367ffc279  $via_patch" | sha256sum -c -
 git init -q upstream
 git -C upstream fetch --depth=1 --no-tags https://github.com/valhalla/valhalla.git refs/tags/3.9.3:refs/tags/3.9.3
 git -C upstream checkout --quiet --detach refs/tags/3.9.3
@@ -20,6 +22,8 @@ awk 'substr($0,1,1)!=" " {exit 1} END {if (NR<16) exit 1}' revisions
 test -z "$(git -C upstream status --porcelain --untracked-files=all)"
 git -C upstream apply --check "$patch"
 git -C upstream apply "$patch"
+git -C upstream apply --check "$via_patch"
+git -C upstream apply "$via_patch"
 git -C upstream diff --check
 cmake --version
 g++-13 -dumpfullversion
