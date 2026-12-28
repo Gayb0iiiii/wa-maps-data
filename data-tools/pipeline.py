@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT/'client'))
 import protocol, manifest, audit, tracks, migration, object_delta
-from graph_build import build_graph
+from graph_build import build_graph, native_executor
 from atlas_identity import verified_atlas
 
 
@@ -92,7 +92,8 @@ def build(cache, work, old):
         qa.check(osm['timestamp']>=old['sources']['osm']['timestamp'],'source rollback')
     pbf=cache/'osm/wa.osm.pbf'
     execute(['bash',HERE/'core.sh',pbf,osm['timestamp'][:10]],work)
-    config_bytes=build_graph(work,pbf,graph_config,work/'pack/tiles',execute)
+    run_tiles=native_executor(execute)
+    config_bytes=build_graph(work,pbf,graph_config,work/'pack/tiles',run_tiles)
     qa.check(upstream.sha_file(pbf)==osm['sha256'],'base changed during build')
     for part in ('geo','gaids'):
         (work/part).symlink_to(ga_root/part)
@@ -140,7 +141,7 @@ def build(cache, work, old):
     if any(k.startswith('tiles/') for k in report['changed']+report['removed']):
         # Build twice from the exact same input. A different graph is never promoted.
         again=work/'repeat'
-        build_graph(work,pbf,graph_config,again,execute,expected_config=config_bytes)
+        build_graph(work,pbf,graph_config,again,run_tiles,expected_config=config_bytes)
         result=audit.repeat(target/'pack/tiles',again)
         result['config_sha256']=protocol.sha(config_bytes)
         report['repeat']=result

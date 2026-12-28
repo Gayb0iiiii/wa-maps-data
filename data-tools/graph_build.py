@@ -3,8 +3,24 @@ from collections import Counter
 from pathlib import Path
 from hashlib import sha256
 import shutil
+import os
 
 from graph_diagnostics import header_class, restriction_analysis
+
+
+def native_executor(execute):
+    """Bind both builds to the same tested executable. Never search PATH."""
+    path = Path(os.environ.get('WA_TILE_BUILDER', ''))
+    expected = os.environ.get('WA_TILE_BUILDER_SHA256')
+
+    def run(args, cwd):
+        if (args[0] != 'valhalla_build_tiles' or not path.is_absolute() or path.is_symlink()
+                or not path.is_file() or not os.access(path, os.X_OK)
+                or sha256(path.read_bytes()).hexdigest() != expected):
+            raise ValueError('missing or changed native tile builder')
+        execute([path, *args[1:]], cwd)
+
+    return run
 
 
 def build_graph(work, pbf, configure, destination, execute, *, expected_config=None):

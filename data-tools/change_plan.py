@@ -58,6 +58,16 @@ def can_reconstruct(name, entry, previous, pack=None):
     return len(obj) == entry['size'] and sha256(obj).hexdigest() == entry['sha256']
 
 
+# Complete sorted atlas inventories, including index and overview. See FEED.md.
+STARTER_ATLAS = '41acb41a7a1a98ea035ed8b937c79af593ad901f2b25561887f6e402cb5911e1'
+MIGRATED_ATLAS = '42ca3d76b9f522acd7121a3d2e251de9a05410f83527c99b59805b6325ef6edc'
+
+
+def atlas_digest(files):
+    rows = (f"{k}\t{files[k]['raw_sha256']}\n" for k in sorted(files) if k.startswith('atlas/'))
+    return sha256(''.join(rows).encode()).hexdigest()
+
+
 def compare(old, new, *, pack=None):
     a, b = old['files'], new['files']
     changes = sorted(k for k, v in b.items() if a.get(k, {}).get('raw_sha256') != v['raw_sha256'])
@@ -89,7 +99,11 @@ def compare(old, new, *, pack=None):
     if not a or not b: reasons.append('empty generation')
     if sum(need.values()) > 500_000_000: reasons.append('over 500 MB')
     if len(relevant) + len(removed) > .20 * len(a): reasons.append('statewide component churn')
+    migration = ('sequence' not in old and counts['atlas'] == 201 and prior['atlas'] == 274
+                 and atlas_digest(a) == STARTER_ATLAS and atlas_digest(b) == MIGRATED_ATLAS)
     for layer, count in counts.items():
+        if layer == 'atlas' and migration:
+            continue  # Only this layer's percentage gate. Count every change everywhere else.
         if count > max(5, prior[layer]*.25): reasons.append(layer + ' churn')
     if len(removed) > max(4, len(a)*.01): reasons.append('unexpected deletions')
     payload_layers = Counter()
@@ -117,7 +131,7 @@ def compare(old, new, *, pack=None):
             if entry is not None:
                 diagnostics[k][side] = {field: entry[field] for field in
                     ('sha256','raw_sha256','size','raw_size','semantic_sha256') if field in entry}
-    return dict(changed=changes, removed=removed, by_layer=dict(counts), reasons=reasons,
+    return dict(atlas_migration=migration, changed=changes, removed=removed, by_layer=dict(counts), reasons=reasons,
                 payload_bytes=required, objects=len(need), local_tiles=len(local),
                 unique_target_bytes=whole, client_approval_required=consent,
                 reconstructed_objects=len(local_codes),

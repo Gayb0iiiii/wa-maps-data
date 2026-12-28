@@ -13,7 +13,7 @@ jobs:
   validate:
     if: github.repository == 'Gayb0iiiii/wa-maps-data' && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public'
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 150
     env:
       PYTHONHASHSEED: '0'
       OPENBLAS_NUM_THREADS: '1'
@@ -42,6 +42,18 @@ jobs:
         run: |
           set -euo pipefail
           python3 data-tools/starter_archive.py --cache "$RUNNER_TEMP/wa-cache"
+      - name: Build and test the Valhalla 3.9.3 tile writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update --error-on=any
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkgconf gcc-13 g++-13 \
+            libboost-dev libcurl4-openssl-dev libexpat1-dev libgeos-dev libgeos++-dev libgeotiff-dev \
+            libluajit-5.1-dev luajit liblz4-dev libprotobuf-dev protobuf-compiler libspatialite-dev \
+            libsqlite3-dev libsqlite3-mod-spatialite libssl-dev libtiff-dev spatialite-bin zlib1g-dev \
+            python3-polib python3-requests
+          bash native/build-tiles.sh "$RUNNER_TEMP/wa-native"
+          cat "$RUNNER_TEMP/wa-native/builder.env" >> "$GITHUB_ENV"
       - name: Validate WA snapshot and regional build
         env:
           WA_REPO_METADATA_TOKEN: ${{ github.token }}

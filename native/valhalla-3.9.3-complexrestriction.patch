@@ -1,0 +1,152 @@
+diff --git a/valhalla/baldr/complexrestriction.h b/valhalla/baldr/complexrestriction.h
+--- a/valhalla/baldr/complexrestriction.h
++++ b/valhalla/baldr/complexrestriction.h
+@@ -26,9 +26,11 @@
+ class ComplexRestriction {
+ public:
+   ComplexRestriction()
+-      : from_graphid_(kInvalidGraphId), has_dt_(0), to_graphid_(kInvalidGraphId), type_(0), modes_(0),
+-        via_count_(0) {
++      : from_graphid_(kInvalidGraphId), has_dt_(0), begin_day_dow_(0), begin_month_(0),
++        begin_week_(0), begin_hrs_(0), to_graphid_(kInvalidGraphId), dt_type_(0), end_day_dow_(0),
++        end_month_(0), end_week_(0), end_hrs_(0), type_(0), modes_(0), via_count_(0), dow_(0),
++        begin_mins_(0), end_mins_(0), probability_(0), spare_(0) {
+   }
+
+   /**
+    * Get the restriction's from graph id
+diff --git a/test/complexrestriction.cc b/test/complexrestriction.cc
+--- a/test/complexrestriction.cc
++++ b/test/complexrestriction.cc
+@@ -1,9 +1,18 @@
+ #include "baldr/complexrestriction.h"
+ #include "baldr/graphid.h"
++#include "baldr/graphtile.h"
+ #include "mjolnir/complexrestrictionbuilder.h"
+
+ #include <gtest/gtest.h>
+
++#include <bit>
++#include <cstring>
++#include <memory>
++#include <new>
++#include <sstream>
++#include <string>
++#include <vector>
++
+ using namespace std;
+ using namespace valhalla::baldr;
+ using namespace valhalla::mjolnir;
+@@ -18,7 +27,112 @@
+   EXPECT_EQ(sizeof(ComplexRestriction), kComplexRestrictionExpectedSize);
+ }
+
++// The production writer uses default initialization and writes every bit of the
++// base, even when it has no time domain. Do not value-initialize the builder.
++std::string serialize_restriction(unsigned char fill, bool timed) {
++  alignas(ComplexRestrictionBuilder) unsigned char storage[sizeof(ComplexRestrictionBuilder)];
++  for (volatile unsigned char& byte : storage) {
++    byte = fill;
++  }
++  auto* builder = ::new (storage) ComplexRestrictionBuilder;
++  EXPECT_FALSE(builder->from_graphid().is_valid());
++  EXPECT_FALSE(builder->to_graphid().is_valid());
++  EXPECT_EQ(builder->probability(), 0);
++  builder->set_from_id(GraphId(1234, 1, 111));
++  builder->set_to_id(GraphId(2345, 1, 2222));
++  builder->set_type(RestrictionType::kNoProbable);
++  builder->set_modes(0x325);
++  builder->set_probability(87);
++  builder->set_via_list({GraphId(1234, 1, 112), GraphId(2345, 1, 2221)});
++  if (timed) {
++    builder->set_dt(true);
++    builder->set_dt_type(true);
++    builder->set_begin_day_dow(2);
++    builder->set_begin_month(3);
++    builder->set_begin_week(1);
++    builder->set_begin_hrs(8);
++    builder->set_begin_mins(15);
++    builder->set_end_day_dow(5);
++    builder->set_end_month(10);
++    builder->set_end_week(4);
++    builder->set_end_hrs(18);
++    builder->set_end_mins(45);
++    builder->set_dow(62);
++  }
++  std::ostringstream out;
++  out << *builder;
++  std::destroy_at(builder);
++  return out.str();
++}
++
++// Inspect the reserved field without making its bit position an ABI assumption.
++struct RestrictionProbe : ComplexRestriction {
++  uint32_t spare() const {
++    return spare_;
++  }
++};
++
++void check_serialized_restriction(bool timed) {
++  const auto expected = serialize_restriction(0, timed);
++  constexpr unsigned char fills[] = {0xff, 0x55, 0xaa};
++  for (const auto fill : fills) {
++    SCOPED_TRACE(static_cast<unsigned>(fill));
++    const auto bytes = serialize_restriction(fill, timed);
++    EXPECT_EQ(bytes, expected);
++    constexpr size_t size = kComplexRestrictionExpectedSize + 2 * sizeof(GraphId);
++    alignas(ComplexRestriction) alignas(GraphId) char data[size];
++    ASSERT_EQ(bytes.size(), sizeof(data));
++    std::memcpy(data, bytes.data(), sizeof(data));
++    ComplexRestrictionView view(data, sizeof(data), GraphId(2345, 1, 2222), 1, true);
++    auto it = view.begin();
++    ASSERT_NE(it, view.end());
++    const auto& cr = *it;
++    EXPECT_EQ(cr.from_graphid(), GraphId(1234, 1, 111));
++    EXPECT_EQ(cr.to_graphid(), GraphId(2345, 1, 2222));
++    EXPECT_EQ(cr.type(), RestrictionType::kNoProbable);
++    EXPECT_EQ(cr.modes(), 0x325);
++    EXPECT_EQ(cr.probability(), 87);
++    EXPECT_EQ(cr.has_dt(), timed);
++    EXPECT_EQ(cr.dt_type(), timed);
++    EXPECT_EQ(cr.begin_day_dow(), timed ? 2 : 0);
++    EXPECT_EQ(cr.begin_month(), timed ? 3 : 0);
++    EXPECT_EQ(cr.begin_week(), timed ? 1 : 0);
++    EXPECT_EQ(cr.begin_hrs(), timed ? 8 : 0);
++    EXPECT_EQ(cr.begin_mins(), timed ? 15 : 0);
++    EXPECT_EQ(cr.end_day_dow(), timed ? 5 : 0);
++    EXPECT_EQ(cr.end_month(), timed ? 10 : 0);
++    EXPECT_EQ(cr.end_week(), timed ? 4 : 0);
++    EXPECT_EQ(cr.end_hrs(), timed ? 18 : 0);
++    EXPECT_EQ(cr.end_mins(), timed ? 45 : 0);
++    EXPECT_EQ(cr.dow(), timed ? 62 : 0);
++    EXPECT_EQ(std::bit_cast<RestrictionProbe>(cr).spare(), 0u);
++    ASSERT_EQ(cr.via_count(), 2);
++    ASSERT_EQ(cr.SizeOf(), bytes.size());
++    std::vector<GraphId> vias;
++    cr.WalkVias([&vias](const GraphId* via) {
++      vias.push_back(*via);
++      return WalkingVia::KeepWalking;
++    });
++    EXPECT_EQ(vias, (std::vector<GraphId>{GraphId(1234, 1, 112), GraphId(2345, 1, 2221)}));
++    EXPECT_EQ(++it, view.end());
++    ComplexRestrictionView reverse(data, sizeof(data), cr.from_graphid(), 1, false);
++    auto rev = reverse.begin();
++    ASSERT_NE(rev, reverse.end());
++    EXPECT_EQ(&*rev, &cr);
++    ComplexRestrictionView excluded(data, sizeof(data), cr.from_graphid(), 0x800, false);
++    EXPECT_EQ(excluded.begin(), excluded.end());
++  }
++}
++
++TEST(ComplexRestriction, SerializeUntimedOnDirtyStorage) {
++  check_serialized_restriction(false);
++}
++
++TEST(ComplexRestriction, SerializeTimedOnDirtyStorage) {
++  check_serialized_restriction(true);
++}
++
+ TEST(ComplexRestriction, WalkViasBuilder) {
+   ComplexRestrictionBuilder builder;
+
+   std::vector<GraphId> expected_vias;

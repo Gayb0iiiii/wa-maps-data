@@ -13,7 +13,13 @@ Use a clean Linux x86-64 environment with Python 3.12, at least 5 GiB free on th
     python -m pip install --only-binary=:all: --require-hashes -r requirements-linux-x86_64.lock
     python -m unittest discover -s data-tools -v
     python -m unittest discover -s client -v
-    python data-tools/pipeline.py --cache /var/tmp/wa-cache
+    bash native/build-tiles.sh /var/tmp/wa-native
+    mapfile -t writer < /var/tmp/wa-native/builder.env
+    env "${writer[@]}" python data-tools/pipeline.py --cache /var/tmp/wa-cache
+
+Use Bash and a fresh private native build directory outside the checkout. See the Ubuntu 24.04 build packages in [.github/workflows/feed.yml](.github/workflows/feed.yml). Prepare the writer in a trusted build environment without release credentials. The private runner needs the same two environment entries from that build. The digest detects executable changes between builds. It cannot authenticate an untrusted environment.
+
+The script checks the [Valhalla 3.9.3 source](https://github.com/valhalla/valhalla/tree/5c7f918e61306521d79cc4496d40c19c5305fa4b), submodules and local patch, then builds the tile writer and runs timed and untimed serialization tests. The patch initializes all fields of ComplexRestriction before setters run. Inactive time bits previously entered body checksums, which feed the global build ID. The locked Python wheel still configures and reads tiles. Both clean builds must match byte for byte.
 
 After publication, supply the separately trusted verification key via --public-key. A missing key blocks validation of existing releases. A new runner can bootstrap from a verified Geofabrik snapshot. A persistent runner uses sequential regional changes and refreshes the GA reference at most every 28 days under normal operation. The first-run comparison inventory contains metadata only. Unsigned inventories never authorise installations.
 
