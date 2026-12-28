@@ -73,13 +73,28 @@ def session(env):
     return R2(data['account'],BUCKET,creds)
 
 
+# R2's unsigned S3 GET on a known, authenticated object returns this error.
+# Match only this envelope. Never interpret a generic 400 as access denial.
+MISSING_AUTH = re.compile(
+    rb'(?:<\?xml version="1\.0"(?: encoding="(?:UTF-8|utf-8)")?\?>\s*)?'
+    rb'<Error>\s*<Code>InvalidArgument</Code>\s*'
+    rb'<Message>Authorization</Message>\s*</Error>\s*'
+)
+
+
 def anonymous_denied(account,key):
     conn=http.client.HTTPSConnection(account+'.r2.cloudflarestorage.com',timeout=15)
     try:
         conn.request('GET','/'+BUCKET+'/'+key)
-        status=conn.getresponse().status
+        response=conn.getresponse()
+        status=response.status
         print('Anonymous HTTP status',int(status),flush=True)
-        check(status in (401,403),'anonymous denial unconfirmed')
+        if status==400:
+            data=response.read(1025)
+            check(len(data)<=1024 and MISSING_AUTH.fullmatch(data),'unrecognized anonymous error')
+            print('R2 rejected missing Authorization',flush=True)
+        else:
+            check(status in (401,403),'anonymous denial unconfirmed')
     finally:
         conn.close()
 
