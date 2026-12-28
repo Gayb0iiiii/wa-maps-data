@@ -14,7 +14,8 @@ def command(image, checkout, trust, inputs, out):
     cmd = ['/usr/bin/docker','run','--rm','-i','--pull=never','--network=none',
            '--read-only','--cap-drop=ALL','--security-opt=no-new-privileges',
            '--log-driver=none','--pids-limit=48','--ulimit','core=0:0',
-           '--user',f'{os.getuid()}:{os.getgid()}','--tmpfs','/tmp:rw,noexec,nosuid,nodev,size=3g',
+           '--user',f'{os.getuid()}:{os.getgid()}','--tmpfs',
+           f'/tmp:rw,noexec,nosuid,nodev,size=3g,mode=0700,uid={os.getuid()},gid={os.getgid()}',
            '--entrypoint','/usr/bin/python3','--workdir','/reviewed']
     roots = []
     for source, target in [(checkout,'reviewed'),(trust,'policy'),(inputs,'input'),(out,'output')]:

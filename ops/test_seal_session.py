@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import sqlite3
 import sys
 import tempfile
@@ -31,6 +32,8 @@ class Session(unittest.TestCase):
             for flag in ('--network=none','--pull=never','--read-only','--cap-drop=ALL','--log-driver=none'):
                 self.assertIn(flag,cmd)
             self.assertEqual(sum(x.endswith(',readonly') for x in cmd),3)
+            self.assertEqual(cmd[cmd.index('--tmpfs')+1],
+                             f'/tmp:rw,noexec,nosuid,nodev,size=3g,mode=0700,uid=1000,gid={os.getgid()}')
             self.assertNotIn('--env',cmd)
             with self.assertRaises(ValueError):
                 s.command('latest',*roots)
