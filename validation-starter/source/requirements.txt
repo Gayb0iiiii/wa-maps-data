@@ -1,0 +1,6 @@
+pyvalhalla==3.9.3
+flask>=3.1,<4
+waitress>=3,<4
+defusedxml==0.7.1
+polyline>=2,<3
+shapely>=2,<3
