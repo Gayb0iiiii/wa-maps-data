@@ -19,14 +19,26 @@ def prefix(run, attempt):
     return f'rehearsal/{run}-{attempt}/'
 
 
+def progress(stage):
+    # Only call with constant labels. Do not log exception text, URLs or responses.
+    print('Checking '+stage,flush=True)
+
+
 def request(url, bearer, method):
     parsed = urllib.parse.urlsplit(url)
     check(parsed.scheme == 'https' and parsed.netloc == parsed.hostname, 'invalid endpoint')
     conn = http.client.HTTPSConnection(parsed.hostname, timeout=20)
     try:
-        conn.request(method, parsed.path+'?'+parsed.query, headers={'Authorization':'Bearer '+bearer})
+        target = parsed.path + ('?' + parsed.query if parsed.query else '')
+        conn.request(method, target, headers={'Authorization':'Bearer '+bearer})
         response = conn.getresponse()
-        check(response.status == 200, 'authorisation failed')
+        if response.status != 200:
+            print('HTTP status',int(response.status),flush=True)
+            if method=='POST':
+                reason=response.getheader('X-WA-Stage')
+                if reason in ('route','identity','policy','reservation','session'):
+                    print('Issuer stopped at',reason,flush=True)
+            raise RuntimeError('authorisation failed')
         data = response.read(32769)
         check(len(data)<=32768, 'bad response')
         return json.loads(data)
@@ -35,16 +47,22 @@ def request(url, bearer, method):
 
 
 def session(env):
+    progress('issuer configuration')
     issuer = env['WA_REHEARSAL_ISSUER']
     check(re.fullmatch(r'https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev',issuer), 'invalid issuer')
+    progress('GitHub identity endpoint')
     endpoint = env['ACTIONS_ID_TOKEN_REQUEST_URL']
     check(urllib.parse.urlsplit(endpoint).hostname.endswith('.actions.githubusercontent.com'),
           'unexpected identity endpoint')
     url = endpoint + ('&' if '?' in endpoint else '?') + 'audience=' + urllib.parse.quote(issuer,safe='')
+    progress('GitHub identity request')
     token = request(url,env['ACTIONS_ID_TOKEN_REQUEST_TOKEN'],'GET')['value']
+    progress('identity response format')
     check(re.fullmatch(r'[A-Za-z0-9_.-]+',token),'invalid token')
     print('::add-mask::'+token,flush=True)
+    progress('Worker exchange')
     data = request(issuer+'/session',token,'POST')
+    progress('temporary session format')
     check(data['account']==env['R2_ACCOUNT'], 'account mismatch')
     creds = {}
     for name in ('AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_SESSION_TOKEN'):
@@ -107,12 +125,15 @@ def exercise(store,run,attempt,deny):
 def main():
     os.umask(0o077)
     env=os.environ
+    progress('approved run context')
     check(env['GITHUB_REPOSITORY']=='Gayb0iiiii/wa-maps-data' and env['GITHUB_REF']=='refs/heads/main'
           and env['GITHUB_REF_PROTECTED']=='true' and env['GITHUB_EVENT_NAME']=='workflow_dispatch'
           and env['GITHUB_SHA']==env['WA_APPROVED_COMMIT'], 'unapproved run')
+    progress('credential separation')
     check(not any(k.startswith(('AWS_', 'BACKUP_', 'WA_SIGN_', 'WA_PUBLISH_', 'WA_CONFIRM_'))
                   for k in env),'mixed credentials')
     prefix(env['GITHUB_RUN_ID'],env['GITHUB_RUN_ATTEMPT'])
+    progress('AWS CLI v2')
     check(subprocess.check_output(['aws','--version'],text=True).startswith('aws-cli/2.'),'requires AWS CLI v2')
     exercise(session(env),env['GITHUB_RUN_ID'],env['GITHUB_RUN_ATTEMPT'],
              lambda key: anonymous_denied(env['R2_ACCOUNT'],key))
