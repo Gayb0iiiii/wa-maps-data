@@ -77,7 +77,9 @@ def anonymous_denied(account,key):
     conn=http.client.HTTPSConnection(account+'.r2.cloudflarestorage.com',timeout=15)
     try:
         conn.request('GET','/'+BUCKET+'/'+key)
-        check(conn.getresponse().status in (401,403),'anonymous denial unconfirmed')
+        status=conn.getresponse().status
+        print('Anonymous HTTP status',int(status),flush=True)
+        check(status in (401,403),'anonymous denial unconfirmed')
     finally:
         conn.close()
 
@@ -96,18 +98,24 @@ def exercise(store,run,attempt,deny):
             print(name,size,expected,flush=True)
             backup=base+'recovery/'+name
             primary=base+'primary/'+name
+            progress('recovery write and readback')
             store.create(backup,path,expected,size)
             # Start from the recovery copy after discarding the local input.
             path.unlink()
+            progress('recovery reload')
             store.get(backup,path,size)
             check(digest(path)==expected,'recovery mismatch')
+            progress('primary write and readback')
             store.create(primary,path,expected,size)
             if name=='small.bin':
+                progress('anonymous denial')
                 deny(primary)
+                progress('duplicate conditional write')
                 store.create(primary,path,expected,size)
                 other=root/'other'
                 other.write_bytes(b'x'*size)
                 try:
+                    progress('conflicting write')
                     store.create(primary,other,digest(other),size)
                 except RuntimeError as exc:
                     if str(exc)!='checkpoint conflict or corruption':
@@ -115,9 +123,11 @@ def exercise(store,run,attempt,deny):
                 else:
                     raise RuntimeError('conflicting write succeeded')
                 checkfile=root/'unchanged'
+                progress('original after conflict')
                 store.get(primary,checkfile,size)
                 check(digest(checkfile)==expected,'primary changed')
             else:
+                progress('restore write and readback')
                 store.create(base+'primary/restore.bin',path,expected,size)
     print('Verified five synthetic objects')
 
