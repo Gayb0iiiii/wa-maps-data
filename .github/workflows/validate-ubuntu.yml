@@ -6,11 +6,10 @@ on:
   push:
     branches: [validation/wa-ubuntu]
 
-# Read-only repository metadata and existing starter artifact downloads.
+# Read-only repository metadata. The pinned starter download is anonymous.
 # No write, deployment, OIDC, signing or release permissions.
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: wa-regions-v1-ubuntu-validation
@@ -58,7 +57,7 @@ jobs:
           command -v valhalla_build_tiles
           python3 -m unittest discover -s data-tools -v
           python3 -m unittest discover -s client -v
-      - name: Check starter predecessor and retrieve existing verified atlas if available
+      - name: Confirm there is no published predecessor
         shell: bash
         env:
           # GitHub supplies this read-only job token. No user-managed secrets.
@@ -67,38 +66,11 @@ jobs:
           set -euo pipefail
           repo='Gayb0iiiii/wa-maps-data'
           test "$(gh api "repos/$repo/releases?per_page=1" --jq 'length')" = 0
-          starter_sha=$(sha256sum baseline-inventory.json | cut -d' ' -f1)
-          artifact_name="wa-starter-atlas-${starter_sha}"
-          # Only consider the exact named artifact in this same repository.
-          # No listing pagination ambiguity, expired data, arbitrary URLs or uploads.
-          run_id=$(
-            gh api --method GET "repos/$repo/actions/artifacts" -f name="$artifact_name" -f per_page=100 |
-            python3 -c '
-          import json,sys
-          d=json.load(sys.stdin)
-          if d["total_count"] != len(d["artifacts"]):
-              raise SystemExit("incomplete starter artifact listing")
-          exact=[a for a in d["artifacts"] if a["name"]==sys.argv[1] and a["expired"] is False]
-          if len(exact)>1:
-              raise SystemExit("ambiguous starter atlas artifact")
-          if exact:
-              a=exact[0]
-              if not 0<a["size_in_bytes"]<=64*1024**2:
-                  raise SystemExit("starter artifact exceeds expected bound")
-              r=a["workflow_run"]["id"]
-              if type(r) is not int or r<=0:
-                  raise SystemExit("invalid starter artifact run ID")
-              print(r)
-          ' "$artifact_name"
-          )
-          if test -z "$run_id"; then
-            echo "::warning::No verified starter atlas artifact exists; native diagnostic validation can proceed, but full starter validation cannot pass."
-            exit 0
-          fi
-          atlas="$RUNNER_TEMP/wa-cache/starter/atlas"
-          mkdir -p "$atlas"
-          gh run download "$run_id" --repo "$repo" --name "$artifact_name" --dir "$atlas"
-          PYTHONPATH=data-tools python3 -c 'import json,sys; from atlas_identity import verified_atlas; verified_atlas(sys.argv[1],json.load(open("baseline-inventory.json"))["files"]); print("Complete starter atlas hash verification passed")' "$atlas"
+      - name: Verify commit-pinned starter archive and every inventoried atlas file
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 data-tools/starter_archive.py --cache "$RUNNER_TEMP/wa-cache"
       - name: Validate statewide candidate without signing or publication
         shell: bash
         env:

@@ -2,10 +2,11 @@
 
 ## Scope
 
-Local-only branch `validation/wa-ubuntu`, based on the corrective commit
-`d9c10191bedad1b4780cb48f1164ed0379e54aa6`. The original engineering patch
-and `fix/feed-reproducibility-churn-transfer` branch are unchanged. This
-handoff adds a separate workflow, not a second scheduler or production publisher.
+The local amendment on `review/pinned-starter` extends the original
+`validation/wa-ubuntu` proposal at `d8446d39eeda0ed5fb506505ea4e74422dcc9491`.
+The sole proposed validator ref on GitHub remains `validation/wa-ubuntu`.
+This proposal does not authorise a push, a run or publication.
+The existing feed scheduler and production process remain unchanged.
 
 Remote inspection on 28 December 2026: public repository ID 1495134299,
 default branch `main`, only remote branch `main`, one active workflow
@@ -56,31 +57,45 @@ upstream work.
   refuses a local publisher public-key file; pipeline's own predecessor
   check also remains. This is strictly a starter comparison, not a
   production-release comparison.
-- The committed starter inventory and body hashes are intact. Complete
-  verified raw starter atlas bytes are additionally needed for identity
-  stabilization. Prior verification found 274 matching atlas files.
-  The workflow reads (never uploads) one existing non-expired same-repo
-  Actions artifact named:
-  `wa-starter-atlas-f633e73b2691b4db1817053f57cf28cc4c77c95c2fc4bdab98b8b488a2752715`.
-  The expected contents are only the 274 flat JSON files from the starter
-  `web/atlas` directory (not the full map archive, trip data or user files).
-  The name is derived from the exact inventory SHA-256. Artifact selection
-  rejects incomplete listings, ambiguity and oversize artifacts; download
-  is bounded in selection to a declared 64 MiB compressed artifact.
-  Existing `verified_atlas` authenticates exact names, lengths and hashes
-  before use. A missing artifact permits native diagnostic validation but
-  cannot yield successful full starter validation. An invalid artifact
-  stops the job. No such artifact exists at assessment time. Provisioning
-  a cloud-accessible verified starter is a separate approval/blocker;
-  artifacts in a public repo are downloadable by authenticated readers,
-  and expire. Only redistributable public atlas data may be staged this way,
-  never private material. Long-term cloud storage must be durable rather
-  than relying on expiring artifacts.
-- The workflow uses only GitHub's already-issued ephemeral job token for
-  metadata and existing artifact read access (`contents: read`,
-  `actions: read`). All other token permissions are absent/none. It
-  uses neither signing keys nor a production token. No upload/release,
-  deployment, cache-save, third-party workflow action, OIDC or repo write.
+- The validator checks the committed inventory SHA-256
+  `f633e73b2691b4db1817053f57cf28cc4c77c95c2fc4bdab98b8b488a2752715`.
+  It requires a fresh runner cache. Only the GitHub release metadata check
+  and pipeline metadata step receive the ephemeral job token. Permissions
+  are limited to `contents: read`. No artifact access, OIDC or write grant.
+
+## Proposed public starter commit
+
+The separate local staging bundle adds only `validation-starter/` on
+`validation/starter-atlas-20261213`, based on main at
+`187da2da994ba37f6805f550857992621591ca3f`. Its proposed commit is
+`d24811af2c21a1eab58ffdcd09553c23a51e6fc7`. It has no workflow changes.
+A push there would make the atlas, matching original generator sources
+and notices public worldwide. There is no automatic expiry. Copies can
+survive branch deletion. This requires explicit approval for redistribution
+and a one-time exception to keeping payloads out of Git. Keep this branch
+out of main and out of the validator branch's ancestry.
+
+The intended anonymous GET is fixed to the following URL.
+
+    https://raw.githubusercontent.com/Gayb0iiiii/wa-maps-data/d24811af2c21a1eab58ffdcd09553c23a51e6fc7/validation-starter/starter-atlas.zip
+
+This local commit has not been staged remotely. If a different transport
+recreates a commit, compare its exact parent, tree, archive and notices,
+review the new full commit ID and retest the pin before any validator push.
+Never substitute a movable branch, user URL, release or arbitrary artifact.
+Confirm anonymous availability of the exact content first.
+
+The helper rejects redirects and non-200 responses. It bounds the body
+read to one byte beyond 7,865,312 bytes and verifies the exact length and
+SHA-256 `b2f1abf084904b09f04f95c44f09109369749c0adfe0543d91fed60467152964`
+before opening the ZIP. It requires 274 unique, flat, regular JSON members
+totalling 17,995,923 raw bytes. It rejects links, unexpected names, member
+type or size changes, raw or regional gzip mismatches, and failed CRCs.
+Only a completely verified directory is renamed into
+`$RUNNER_TEMP/wa-cache/starter/atlas/`. No source from the data branch
+is executed. A missing or invalid starter now stops the job before the
+statewide build. The final presence check and the pipeline's independent
+predecessor checks remain in force.
 
 This reproduces the original hosted OS label and pinned package versions,
 not an immutable Ubuntu image build; actual image, PyPI and upstream
@@ -136,12 +151,8 @@ credential/access changes, deployment, push, install or run occurred here.
 
 ## Local verification
 
-Parsed the workflow with installed YAML tooling using a loader that
-preserves the `on` key; statically checked exact branch/event, job guards,
-read-only permissions, separate concurrency, and absence of external
-actions/continue-on-error. All five shell blocks passed `bash -n`. Eight
-synthetic artifact selector cases passed (absent, expired, wrong name,
-eligible, duplicate, oversized, invalid run ID, incomplete listing).
-No workflow or network build was executed. Original engineering patch
-SHA-256 remained
-`c01185646fdbb5ef29c0ede645adbbabeeff0e25d4316568587afca8ac946408`.
+The standard publisher test discovery includes `test_starter_archive.py`.
+Those tests exercise packaged fixtures without fetching data. The separate
+offline review uses the real archive from the staging bundle as a simulated
+HTTPS response. Hosted runner behaviour, public availability, upstream
+refreshes and statewide outcomes still require an authorised validation run.
