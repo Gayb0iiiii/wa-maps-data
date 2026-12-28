@@ -1,0 +1,22 @@
+# Inert. Requires separate approval for this branch-only public synthetic test.
+name: WA synthetic signing rehearsal
+on:
+  push:
+    branches: [validation/wa-signing-free]
+permissions: {}
+jobs:
+  check:
+    if: github.repository == 'Gayb0iiiii/wa-maps-data' && github.ref == 'refs/heads/validation/wa-signing-free'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify exact checkout and synthetic signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git fetch -q --depth=1 --no-tags https://github.com/Gayb0iiiii/wa-maps-data.git "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --test ops/*.test.mjs
+          PYTHONPATH=ops:data-tools /usr/bin/python3 -B -m unittest test_offline_signer test_seal_session
