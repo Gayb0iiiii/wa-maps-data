@@ -11,7 +11,7 @@ function fixture() {
   const origin='https://approve.fixture.workers.dev'
   const repo='Gayb0iiiii/wa-maps-data'
   const claims={iss:'https://token.actions.githubusercontent.com',aud:origin+'/approve/'+digest,
-    repository:repo,repository_id:'1495134299',repository_owner:'Gayb0iiiii',repository_visibility:'public',
+    repository:repo,repository_id:'1495134299',actor_id:'39578825',repository_owner_id:'39578825',repository_owner:'Gayb0iiiii',repository_visibility:'public',
     environment:'wa-approve',ref:'refs/heads/main',ref_type:'branch',event_name:'workflow_dispatch',
     workflow_ref:repo+'/.github/workflows/wa-publisher.yml@refs/heads/main',workflow_sha:record.commit,
     sha:record.commit,runner_environment:'github-hosted',iat:999,nbf:990,exp:1300,run_id:'100',run_attempt:'1'}
@@ -44,4 +44,10 @@ test('closed route emits no input or secrets',async()=>{
   const response=await worker.fetch(new Request(env.ORIGIN+'/approve?other'),env)
   assert.equal(response.status,403)
   assert.equal(await response.text(),'Denied')
+})
+test('an exact approval record cannot authorize a different operator or a rerun',async()=>{
+  for(const diff of [{actor_id:undefined},{actor_id:'1'},{repository_owner_id:'2'},{run_attempt:'2'}]) {
+    const {claims,env}=fixture()
+    await assert.rejects(approve({...claims,...diff},{...env,APPROVED_RUN:'100-'+(diff.run_attempt||'1')},1000))
+  }
 })

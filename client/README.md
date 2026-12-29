@@ -112,3 +112,21 @@ can activate the verified generation. Online checks may report no channel
 until stable promotion. The later channel must match this exact first
 manifest or advance to a valid higher sequence. Never erase trusted state
 to reuse a ticket.
+
+### Website status
+
+Bundle web-channel.mjs in a separately trusted HTTPS application. Only
+the public verification key is present. Call verifyChannel(bytes, floor)
+with the exact canonical channel.json bytes and an independently provisioned
+{sequence, digest} for a confirmed channel. The digest is the lowercase
+SHA-256 of the complete signed envelope. Never bootstrap it from the same
+untrusted response. Limit the transport to 65,536 bytes before buffering.
+If cross-origin reads are unavailable, serve the exact bytes from a fixed
+same-origin mirror. Do not accept arbitrary proxy targets.
+
+Serialize verification and state updates across tabs. Persist the returned
+sequence and digest atomically before showing the verified OSM date. Use
+the higher trusted floor on restart and fail closed on conflicting digests.
+Metadata alone cannot prove freshness, validate an installation, authorize
+downloads or replace the device's separately pinned key. This helper makes
+no network requests and never downloads or activates maps.

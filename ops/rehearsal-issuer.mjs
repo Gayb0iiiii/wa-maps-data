@@ -11,6 +11,10 @@ const pack = o => encode(enc(JSON.stringify(o)))
 function requireOK(ok) { if (!ok) throw new Error('denied') }
 
 export function checkContext(c, env, now, file, environment) {
+  if (file === 'wa-publisher.yml') {
+    requireOK(c.actor_id === '39578825' && c.repository_owner_id === '39578825' &&
+      c.run_attempt === '1')
+  }
   const workflow = repo+'/.github/workflows/'+file+'@'+branch
   requireOK(/^[0-9a-f]{40}$/.test(env.APPROVED_SHA) &&
     c.iss === github && c.aud === env.ORIGIN && c.repository === repo &&

@@ -40,7 +40,7 @@ storage Worker. No credentials, live authority, runner or scheduler are provisio
    CLAIMS bound to a private D1 initialized with signing-approval.sql, ORIGIN
    set to its exact HTTPS workers.dev origin. APPROVAL_PKCS8 is a distinct
    encrypted secret (base64 Ed25519 PKCS8 DER). No map key in this service.
-3. Protect wa-approve (main only, independent reviewer, no self-review or bypass).
+3. Protect wa-approve (main only, owner review allowed and required, no bypass).
    After prepare and independent baseline retrieval, verify current protected
    main, native QA, candidate, source rights, costs and prior confirmed sequence.
    Create a canonical JSON record with exactly these fields in lexical order,
@@ -54,7 +54,7 @@ storage Worker. No credentials, live authority, runner or scheduler are provisio
    APPROVED_SEQUENCE (decimal string). Set wa-approve variables
    WA_APPROVED_COMMIT, WA_APPROVAL_ISSUER, WA_RECORD_SHA256 (canonical record
    digest) and WA_APPROVED_SEQUENCE. Dispatch authorize with that sequence
-   in the reviewed wa-publisher.yml. While waiting for independent review,
+   in the reviewed wa-publisher.yml. While waiting for owner review,
    bind APPROVED_RUN to the exact GitHub run ID and attempt joined with a
    hyphen. Approve after checking both. Read approvals.envelope through the
    private read-only control plane. The public job only receives success.
