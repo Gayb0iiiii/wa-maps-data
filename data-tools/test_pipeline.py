@@ -21,11 +21,18 @@ class NativeConfigTests(unittest.TestCase):
             work = Path(root).resolve()/'work'
             (work/'pack').mkdir(parents=True)
             configs = []
+            zone = work/'zones.sqlite'
+            with self.assertRaisesRegex(ValueError, 'missing routing timezones'):
+                pipeline.graph_config(work/'pack', timezone=zone)
+            zone.write_bytes(b'fixture')
+            def configure(tiles):
+                return pipeline.graph_config(tiles, timezone=zone)
 
             def execute(args, cwd):
                 config = (cwd/'build.json').read_bytes()
                 mjolnir = json.loads(config)['mjolnir']
                 self.assertEqual(mjolnir['tile_extract'], '')
+                self.assertEqual(mjolnir['timezone'], str(zone))
                 tiles = Path(mjolnir['tile_dir'])
                 self.assertEqual(tiles, work/'graph-build/pack/tiles')
                 self.assertEqual(list(tiles.iterdir()), [])
@@ -33,13 +40,13 @@ class NativeConfigTests(unittest.TestCase):
                 configs.append(config)
                 (tiles/'fixture.gph').write_bytes(b'test output')
 
-            first = pipeline.build_graph(work, work/'source.pbf', pipeline.graph_config,
+            first = pipeline.build_graph(work, work/'source.pbf', configure,
                                          work/'pack/tiles', execute)
             self.assertFalse(Path('pack').exists())
             decoy = Path('pack/tiles')
             decoy.mkdir(parents=True)
             (decoy/'keep').write_bytes(b'unrelated')
-            pipeline.build_graph(work, work/'source.pbf', pipeline.graph_config,
+            pipeline.build_graph(work, work/'source.pbf', configure,
                                  work/'repeat', execute, expected_config=first)
             self.assertEqual(configs, [first, first])
             self.assertEqual(list(decoy.iterdir()), [decoy/'keep'])

@@ -16,3 +16,10 @@ retain the following attribution:
 The attribution must appear in the work's Appropriate Legal Notices, such as an
 About screen, and in its documentation, for example its README. Where LIVI's own
 About screen is kept, its copyright notice satisfies this term.
+
+WA routing timezone attribution
+Timezone Boundary Builder 2026f by Evan Siroky and contributors, based on
+© OpenStreetMap contributors, Open Database License 1.0.
+https://github.com/evansiroky/timezone-boundary-builder/releases/tag/2026f
+https://opendatacommons.org/licenses/odbl/1-0/
+The 1970-with-oceans boundaries are used to assign timezone IDs to graph nodes.

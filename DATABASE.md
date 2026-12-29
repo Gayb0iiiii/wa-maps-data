@@ -36,3 +36,12 @@ For the hosted sequence-one bootstrap, initial.json is a separate, signed,
 expiring authorisation for this exact ZIP. It binds the original signed
 channel and archive length and SHA-256. Expiry affects first installation only.
 The machine-readable database offer must remain available after expiry.
+
+### Routing timezone source
+
+The complete graph in the machine-readable database includes the assigned
+timezone indices. The intermediate polygon database is a build input.
+Timezone Boundary Builder 2026f and © OpenStreetMap contributors, ODbL 1.0.
+[Original shapefiles](https://github.com/evansiroky/timezone-boundary-builder/releases/download/2026f/timezones-with-oceans-1970.shapefile.zip)
+have SHA-256 1e9829c867229c1cbc9ebd20a3d77211e63e54e20376583b056f642802dcc3d3.
+See data-tools/timezones.py for the conversion and FEED.md for the checks.
