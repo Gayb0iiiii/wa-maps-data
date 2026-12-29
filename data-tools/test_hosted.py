@@ -351,3 +351,35 @@ class HostedTests(unittest.TestCase):
         self.assertTrue(all(c.kwargs['stdin']==h.subprocess.DEVNULL for c in git.call_args_list))
         self.assertEqual(parse((self.root/'recovery.json').read_bytes())['pending'],sha(self.pending.read_bytes()))
         self.assertFalse(self.api.calls)
+
+    def test_bad_regional_watermarks_refused_before_key_use(self):
+        self.fixture()
+        source = self.report['sources']['osm']
+        for field, invalid in [('sequence',True),('sequence',-1),('sequence',10**9),
+                               ('timestamp','2026-12-12T29:00:00Z'),('sha256','Z'*64)]:
+            with self.subTest(field=field,invalid=invalid):
+                original = source[field]
+                try:
+                    source[field] = self.body['sources']['osm'][field] = invalid
+                    manifest.measure_transfer(self.body,self.report)
+                    self.save()
+                    with self.assertRaisesRegex(Refused,'regional watermark'):
+                        self.seal()
+                    self.assertEqual(self.pipe.tell(),0)
+                    self.assertFalse(self.pending.exists())
+                finally:
+                    source[field] = self.body['sources']['osm'][field] = original
+                    self.pending.unlink(missing_ok=True)
+
+    def test_successor_watermark_must_advance_with_timestamp(self):
+        self.fixture()
+        prior = dict(self.body['sources']['osm'], sequence=2)
+        old = dict(self.old, sequence=1, sources=dict(osm=prior))
+        previous = 'b'*64
+        self.body.update(previous_channel_sha256=previous, sequence=2)
+        self.report.update(baseline_sequence=1, baseline_sha256=sha(canonical(old)))
+        (self.folder/'audit.json').write_bytes(canonical(self.report))
+        for n, clock in [(1,'00:00:00'), (2,'00:00:01'), (3,'00:00:00')]:
+            with self.subTest(n=n), self.assertRaisesRegex(Refused, 'regional watermark'):
+                self.body['sources']['osm'].update(sequence=n,timestamp=old['osm']+'T'+clock+'Z')
+                h.recheck(self.folder,self.body,old,previous,{})
