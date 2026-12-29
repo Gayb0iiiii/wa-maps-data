@@ -45,9 +45,15 @@ The existing Perth automation is the only schedule. It may invoke the manual dis
 
 Reject aggregate compressed payload plans above 500,000,000 bytes (500 MB), churn above 20 percent of all components, churn of more than 25 percent of a layer and more than five keys, or deletions above one percent and more than four keys. These are initial conservative publisher settings. A hold is a failure for publication. Inspect source changes, track provenance, graph determinism and byte counts. Large migrations also require separate explicit approval. No approval permits a corrupt or non-reproducible generation.
 
-The sole layer exception covers the exact 201-of-274 starter atlas transition recorded by runs [52283887702](https://github.com/Gayb0iiiii/wa-maps-data/actions/runs/52283887702) and [52285818280](https://github.com/Gayb0iiiii/wa-maps-data/actions/runs/52285818280). Of 199 changed cells, 71 changed grouping alone, 114 changed metadata or flags with or without grouping, and 14 changed sources or geometry. Index and overview also changed. All 201 count toward statewide churn and normal transfer accounting. Publication still requires explicit migration approval.
+The sole layer exception covers the approved 201-of-274 starter transition
+observed at regional sequence 265 in [run 52438556178](https://github.com/Gayb0iiiii/wa-maps-data/actions/runs/52438556178).
+It replaces the prior sequence 264 target. Against that target, cells 17-122,
+31-115 and 32-116 changed, along with the index and overview. Counts alone
+do not qualify a migration. All 201 changes count toward statewide churn,
+download consent and normal transfer accounting. This decision does not
+approve any routing migration.
 
-To reproduce the two fingerprints in change_plan.py, start with baseline-inventory.json and overlay each logged atlas COMPONENT after checking its before hash. Both runs had zero deletions. For each inventory hash the concatenated UTF-8 rows of atlas path, tab, lowercase raw SHA-256 and newline in ascending path order. Any other pair or a signed predecessor uses the usual 25 percent rule (68 of 274). A later high-churn snapshot needs fresh review.
+To reproduce the two fingerprints in change_plan.py, start with baseline-inventory.json and overlay each logged atlas COMPONENT after checking its before hash. This run had zero deletions. For each inventory hash the concatenated UTF-8 rows of atlas path, tab, lowercase raw SHA-256 and newline in ascending path order. Any other pair or a signed predecessor uses the usual 25 percent rule (68 of 274). A later high-churn snapshot needs fresh review.
 
 ## Repeat-build and transfer diagnostics
 
