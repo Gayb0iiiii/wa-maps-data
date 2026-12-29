@@ -12,6 +12,7 @@ import zipfile
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import hosted as h
 import manifest
+import timezones
 import publish as p
 from protocol import canonical, parse, sha, Refused
 from test_publish import COMMIT, FakeGitHub
@@ -46,7 +47,7 @@ class HostedTests(unittest.TestCase):
             (feed/'objects'/(sha(data)+'.gz')).write_bytes(data)
             inv['files'][k] = dict(raw_sha256=sha(raw),raw_size=len(raw),sha256=sha(data),
                                    size=len(data),bounds=[117,-36,118,-35])
-        sources=dict(osm=dict(timestamp=inv['osm']+'T00:00:00Z',sequence=1,sha256='a'*64),ga={})
+        sources=dict(timezones=timezones.SOURCE,osm=dict(timestamp=inv['osm']+'T00:00:00Z',sequence=1,sha256='a'*64),ga={})
         self.body = manifest.plan(inv,{'files':{}},manifest.watermarks(dict(sources=sources)),COMMIT,feed,self.folder)
         self.old = dict(files=dict(inv['files']),osm=inv['osm'])
         tiles=[k for k in paths if k.startswith('tiles/')]

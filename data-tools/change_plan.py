@@ -1,5 +1,6 @@
 """Conservative payload accounting for the exact objects a client will request."""
 import base64
+import initial_graph
 import gzip
 from hashlib import sha256
 import re
@@ -98,10 +99,17 @@ def compare(old, new, *, pack=None):
     reasons = []
     if not a or not b: reasons.append('empty generation')
     if sum(need.values()) > 500_000_000: reasons.append('over 500 MB')
-    if len(relevant) + len(removed) > .20 * len(a): reasons.append('statewide component churn')
     migration = ('sequence' not in old and counts['atlas'] == 201 and prior['atlas'] == 274
                  and atlas_digest(a) == STARTER_ATLAS and atlas_digest(b) == MIGRATED_ATLAS)
-    for layer, count in counts.items():
+    # Only the exact starter and reviewed inventory can qualify. Continue to
+    # charge all ordinary changes seen in the independent no-timezone build.
+    transition = (migration and not removed and counts == initial_graph.COUNTS
+                  and initial_graph.matches(old,new))
+    ordinary = counts.copy()
+    if transition:
+        ordinary['tiles'] = initial_graph.CONTROL_TILES
+    if sum(ordinary.values()) > .20 * len(a): reasons.append('statewide component churn')
+    for layer, count in ordinary.items():
         if layer == 'atlas' and migration:
             continue  # Only this layer's percentage gate. Count every change everywhere else.
         if count > max(5, prior[layer]*.25): reasons.append(layer + ' churn')
@@ -131,7 +139,7 @@ def compare(old, new, *, pack=None):
             if entry is not None:
                 diagnostics[k][side] = {field: entry[field] for field in
                     ('sha256','raw_sha256','size','raw_size','semantic_sha256') if field in entry}
-    return dict(atlas_migration=migration, changed=changes, removed=removed, by_layer=dict(counts), reasons=reasons,
+    return dict(routing_migration=transition, atlas_migration=migration, changed=changes, removed=removed, by_layer=dict(counts), reasons=reasons,
                 payload_bytes=required, objects=len(need), local_tiles=len(local),
                 unique_target_bytes=whole, client_approval_required=consent,
                 reconstructed_objects=len(local_codes),

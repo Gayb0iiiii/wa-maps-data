@@ -18,6 +18,7 @@ CREDITS=[
     '© OpenStreetMap contributors via Geofabrik. https://www.openstreetmap.org/copyright',
     'OSM derivative and joint directory under ODbL 1.0. https://opendatacommons.org/licenses/odbl/1-0/',
     '© Commonwealth of Australia (Geoscience Australia) 2016. TOPO250K Roads 434, WA Track selection, reprojected, rounded and grouped. Historical reference only. https://creativecommons.org/licenses/by/4.0/',
+    'Timezone Boundary Builder 2026f, OpenStreetMap contributors, ODbL 1.0. https://github.com/evansiroky/timezone-boundary-builder/releases/tag/2026f',
     'Guide names and links only. Access and road conditions unknown unless separately verified.',
     'Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)'
 ]
@@ -116,7 +117,9 @@ def watermarks(report):
     sources=report['sources']
     osm,ga=sources['osm'],sources['ga']
     # The tiny pointer includes effective watermarks only. Full provenance is recorded separately.
-    return dict(osm={k:osm[k] for k in ('timestamp','sequence','sha256')},
+    from timezones import SOURCE
+    require(sources['timezones']==SOURCE,'unverified timezone source')
+    return dict(timezones=SOURCE, osm={k:osm[k] for k in ('timestamp','sequence','sha256')},
                 ga={k:ga.get(k) for k in ('retrieved','sha256','survey_date','stale')},
                 dbca='unknown',main_roads='unknown')
 

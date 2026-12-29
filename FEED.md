@@ -137,3 +137,53 @@ manifest. A null transfer means there is no changed target to publish.
 The client meters actual response bodies, including interruptions. Network
 headers, TLS framing, retries and cache damage depend on the connection and
 client state. No estimate grants download consent or authorises publication.
+
+## Time-dependent routing review
+
+A departure time and graph timezones are required to evaluate timed turns.
+This change requires separate routing migration approval before merge. Do not treat a green
+build of an older writer as evidence for the new graph. Test the target
+ARM64 reader separately with the same synthetic inputs. The repository
+server is a compatibility fixture only.
+
+- Use [Timezone Boundary Builder 2026f](https://github.com/evansiroky/timezone-boundary-builder/releases/tag/2026f)
+  with oceans and 1970 groupings, as referenced by the pinned Valhalla source.
+  Credit Timezone Boundary Builder and OpenStreetMap contributors under
+  [ODbL 1.0](https://github.com/evansiroky/timezone-boundary-builder/blob/2026f/DATA_LICENSE).
+  The immutable ZIP has 77,208,520 bytes and SHA-256
+  `1e9829c867229c1cbc9ebd20a3d77211e63e54e20376583b056f642802dcc3d3`.
+  Preserve this credit in the machine-readable database offer. The verified
+  polygons are an input to graph node timezone assignment only. No synthetic
+  roads or fabricated access tags are added to the real graph.
+- Validate the archive before opening it. Check 304 unique timezone records,
+  SpatiaLite integrity, five WA towns and Eucla. Use the same read-only source
+  for both graph builds. Reject altered inputs or missing endpoint timezones.
+- Apply both digest-pinned patches to the locked Valhalla 3.9.3 source. The
+  second preserves time domains on restrictions with an actual via way.
+  Build a separate tiny test graph with that writer and require the expected
+  route shape and distance for all 18 cases. Each via-node and via-way matrix
+  checks unrestricted, permanent and conditional turns on a weekday morning,
+  weekday afternoon and weekend morning. There is no alternative writer.
+- Review changes to every affected level and shortcut. Enabling timezone
+  assignment can change most graph bodies. Keep all existing churn limits,
+  transfer accounting, exact graph comparison and migration approvals.
+
+### Proposed initial routing migration (requires owner approval before merge)
+
+[Audit 52464346229](https://github.com/Gayb0iiiii/wa-maps-data/actions/runs/52464346229)
+compared the exact 19ce7642 control inventory from run 52443553199 attempt 2
+against c8a6cc2a. The new graph repeated exactly across 3,093 tiles.
+2,621 bodies differed from control (25, 178 and 2,418 by level). All
+827,635 nodes went from zero to an assigned timezone. Outside node timezone
+bits the only permitted differences were header checksum and build ID.
+This is distinct from 2,623 tile transfers relative to the original starter.
+
+Only the exact unsigned starter including its tile body index and exact
+target inventory in initial_graph.py qualify, with no path changes and the
+recorded layer counts. Recompute the target in regions.build order including
+all raw and compressed hashes and sizes, both when building and when checking
+the manifest. For this pair alone apply the existing tile and statewide
+percentages to the independently verified control count of 358 and the full
+other layers (662 of 4,213 total). Retain actual change counts, both full
+transfer budgets, approval and metering. A different target, a signed
+predecessor or a later sequence receives no routing exception.

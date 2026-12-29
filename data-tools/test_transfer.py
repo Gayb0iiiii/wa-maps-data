@@ -4,6 +4,7 @@ import random
 import unittest
 
 import manifest
+import timezones
 import object_delta
 import change_plan
 import protocol
@@ -16,6 +17,7 @@ class TransferBudget(TransferFixture, unittest.TestCase):
         report = change_plan.compare(old, self.inv)
         recipes, stats = object_delta.prepare(old, self.inv, report, self.feed, self.feed)
         report.update(delta_projection=stats, sources={
+            'timezones': timezones.SOURCE,
             'osm': dict(timestamp='2026-12-12T00:00:00Z', sequence=264, sha256='f'*64),
             'ga': dict(sha256='a'*64, survey_date=None, retrieved='2026-12-14T12:01:02Z')})
         manifest.account_transfer(self.inv, old, report, recipes)
