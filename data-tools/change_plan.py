@@ -60,7 +60,7 @@ def can_reconstruct(name, entry, previous, pack=None):
 
 # Complete sorted atlas inventories, including index and overview. See FEED.md.
 STARTER_ATLAS = '41acb41a7a1a98ea035ed8b937c79af593ad901f2b25561887f6e402cb5911e1'
-MIGRATED_ATLAS = '42ca3d76b9f522acd7121a3d2e251de9a05410f83527c99b59805b6325ef6edc'
+MIGRATED_ATLAS = '9bc09b9b8a9cdcebdd3eb93bab08fe49b23353040d21a0028c0836e8102008f3'
 
 
 def atlas_digest(files):

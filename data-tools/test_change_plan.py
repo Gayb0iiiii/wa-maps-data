@@ -125,3 +125,25 @@ class TransferTests(unittest.TestCase):
                     self.assertEqual(result['fallback_payload_bytes'],candidate['size'])
                     self.assertEqual(result['unique_target_bytes'],candidate['size'])
                     self.assertEqual(result['client_approval_required'],not bool(obj))
+
+
+class AtlasMigrationTests(unittest.TestCase):
+    def test_exact_starter_pair_only_and_other_gates_still_apply(self):
+        from unittest.mock import patch
+        import change_plan as plan
+        a = {f'atlas/{i}.json': entry(f'old{i}', f'a{i}') for i in range(274)}
+        b = a | {f'atlas/{i}.json': entry(f'new{i}', f'b{i}') for i in range(201)}
+        with patch.object(plan, 'STARTER_ATLAS', plan.atlas_digest(a)), \
+             patch.object(plan, 'MIGRATED_ATLAS', plan.atlas_digest(b)):
+            result = compare(dict(files=a),dict(files=b))
+            self.assertTrue(result['atlas_migration'])
+            self.assertEqual(result['reasons'], ['statewide component churn'])
+            self.assertEqual(result['payload_bytes'], 20100)
+            for old, new in [
+                (dict(files=a, sequence=1), b),
+                (dict(files=a), b | {'atlas/0.json': entry('other','z')}),
+                (dict(files=a | {'atlas/0.json': entry('other','z')}), b)
+            ]:
+                blocked = compare(old,dict(files=new))
+                self.assertFalse(blocked['atlas_migration'])
+                self.assertIn('atlas churn', blocked['reasons'])
