@@ -158,6 +158,13 @@ def build(cache, work, old):
         report['repeat']=result
         if result['exact']!=result['total']:
             report['reasons'].append('non-reproducible routing graph')
+    import zone_audit
+    def control(tiles):
+        import valhalla
+        return protocol.canonical(valhalla.get_config(tile_dir=str(tiles),tile_extract=''))
+    ref=work/'control'
+    build_graph(work,pbf,control,ref,run_tiles)
+    zone_audit.audit(work,ref)
     qa.check(upstream.sha_file(timezone)==zone_digest,'timezone database changed during build')
     qa.check(upstream.sha_file(pbf)==osm['sha256'],'input changed before validation finished')
     execute([sys.executable,HERE/'test_change.py',target,feed/'inventory.json'],work)
