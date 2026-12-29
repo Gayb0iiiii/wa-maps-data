@@ -1,5 +1,6 @@
 """Single-flight, temporary, read-only build. No signing credentials are used here."""
 import argparse
+from copy import deepcopy
 from contextlib import contextmanager
 import fcntl
 import json
@@ -77,7 +78,7 @@ def execute(args, cwd, timeout=1800):
 
 def graph_config(tiles, *, timezone):
     import valhalla
-    config = valhalla.get_config(tile_dir=str(tiles), tile_extract='')
+    config = deepcopy(valhalla.get_config(tile_dir=str(tiles), tile_extract=''))
     qa.check(config['mjolnir']['tile_dir'] == str(tiles) and config['mjolnir']['tile_extract'] == '',
              'unexpected native graph output path')
     qa.check(timezone.is_absolute() and timezone.is_file() and not timezone.is_symlink()

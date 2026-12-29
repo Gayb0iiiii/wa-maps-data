@@ -13,6 +13,17 @@ from transfer_fixture import TransferFixture
 
 
 class NativeConfigTests(unittest.TestCase):
+    def test_config_never_mutates_shared_defaults(self):
+        with tempfile.TemporaryDirectory() as root:
+            tiles = Path(root)
+            default = dict(mjolnir=dict(tile_dir=root, tile_extract='', timezone='unset'))
+            tz = tiles/'zones.sqlite'
+            tz.write_bytes(b'test')
+            with patch('valhalla.get_config', return_value=default):
+                cfg = json.loads(pipeline.graph_config(tiles, timezone=tz))
+            self.assertEqual(cfg['mjolnir']['timezone'],str(tz))
+            self.assertEqual(default['mjolnir']['timezone'],'unset')
+
     def test_real_valhalla_config_uses_fresh_scratch_for_both_builds(self):
         # Exercise the installed pyvalhalla config resolver, including strict path
         # lookup. Only the costly tile-building executable is replaced here.

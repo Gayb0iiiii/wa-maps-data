@@ -141,7 +141,7 @@ client state. No estimate grants download consent or authorises publication.
 ## Time-dependent routing review
 
 A departure time and graph timezones are required to evaluate timed turns.
-This change is pending validation and migration review. Do not treat a green
+This change requires separate routing migration approval before merge. Do not treat a green
 build of an older writer as evidence for the new graph. Test the target
 ARM64 reader separately with the same synthetic inputs. The repository
 server is a compatibility fixture only.
@@ -167,3 +167,23 @@ server is a compatibility fixture only.
 - Review changes to every affected level and shortcut. Enabling timezone
   assignment can change most graph bodies. Keep all existing churn limits,
   transfer accounting, exact graph comparison and migration approvals.
+
+### Proposed initial routing migration (requires owner approval before merge)
+
+[Audit 52464346229](https://github.com/Gayb0iiiii/wa-maps-data/actions/runs/52464346229)
+compared the exact 19ce7642 control inventory from run 52443553199 attempt 2
+against c8a6cc2a. The new graph repeated exactly across 3,093 tiles.
+2,621 bodies differed from control (25, 178 and 2,418 by level). All
+827,635 nodes went from zero to an assigned timezone. Outside node timezone
+bits the only permitted differences were header checksum and build ID.
+This is distinct from 2,623 tile transfers relative to the original starter.
+
+Only the exact unsigned starter including its tile body index and exact
+target inventory in initial_graph.py qualify, with no path changes and the
+recorded layer counts. Recompute the target in regions.build order including
+all raw and compressed hashes and sizes, both when building and when checking
+the manifest. For this pair alone apply the existing tile and statewide
+percentages to the independently verified control count of 358 and the full
+other layers (662 of 4,213 total). Retain actual change counts, both full
+transfer budgets, approval and metering. A different target, a signed
+predecessor or a later sequence receives no routing exception.
