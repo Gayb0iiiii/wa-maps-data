@@ -70,6 +70,51 @@ class HostedTests(unittest.TestCase):
             manifest.measure_transfer(self.body,report)
             self.assertEqual(bool(report['reasons']),n>500_000_000)
 
+    def test_signed_atlas_must_match_rebuilt_bytes_before_key_use(self):
+        import atlas_archive
+        from test_track_sources import supplement
+        self.fixture()
+        tracks = supplement()
+        expected = atlas_archive.build(self.folder/'objects', self.body['files'], self.root/'atlas.zip')
+        self.report['sources']['tracks'] = tracks
+        for wrong in (dict(expected, sha256='b'*64), dict(expected, size=expected['size']+1), expected):
+            tracks['archive'] = wrong
+            self.body['sources'] = manifest.watermarks(self.report)
+            manifest.measure_transfer(self.body,self.report)
+            self.save()
+            if wrong != expected:
+                with self.assertRaisesRegex(Refused, 'atlas archive'):
+                    self.seal()
+                self.assertEqual(self.pipe.tell(),0)
+                self.assertFalse(self.pending.exists())
+            else:
+                self.seal()
+                self.run_phase('stage',0)
+                self.assertEqual(self.api.downloads[p.BASE+'wa-1-database/atlas.zip'],
+                                 (self.root/'atlas.zip').read_bytes())
+
+    def test_independent_baseline_blocks_track_downgrade_before_key_use(self):
+        import atlas_archive
+        from test_track_sources import supplement, rehash
+        self.fixture()
+        tracks = supplement()
+        tracks['archive'] = atlas_archive.build(self.folder/'objects', self.body['files'], self.root/'atlas.zip')
+        tracks['sources']['MRWA']['revision'] += 1
+        self.report['sources']['tracks'] = rehash(tracks)
+        self.old['sources'] = manifest.watermarks(self.report)
+        self.report['baseline_sha256'] = sha(canonical(self.old))
+        for candidate in (True,False):
+            if candidate:
+                self.report['sources']['tracks'] = dict(supplement(),archive=tracks['archive'])
+            else:
+                self.report['sources'].pop('tracks')
+            self.body['sources'] = manifest.watermarks(self.report)
+            manifest.measure_transfer(self.body,self.report)
+            self.save()
+            with self.assertRaisesRegex(Refused, 'rollback|missing track'):
+                self.seal()
+            self.assertEqual(self.pipe.tell(),0)
+
     def test_understated_metadata_refused_before_seed(self):
         self.fixture()
         self.report['transfer']['manifest_bytes']-=1

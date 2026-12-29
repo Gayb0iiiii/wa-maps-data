@@ -10,6 +10,35 @@ from regions import emit
 
 
 class MigrationTests(unittest.TestCase):
+    def test_metadata_changes_for_new_sources_do_not_use_osm_projection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a, b = root/'a', root/'b'
+            a.mkdir()
+            b.mkdir()
+            names = {"MRWA": "1", "GA_EXTRA": "1", "PAVE": "1", "NR": "rdsbnm-vNLr-p49",
+                     "OV": "054cc588-7e9d-473b-a69f-b1687620d153"}
+            old = [["a", src, uid, "old", 0, "x"] for src, uid in names.items()]
+            new = [[*row[:3], "changed", 2, "x"] for row in old]
+            (a/"35-117.json").write_bytes(emit(old))
+            (b/"35-117.json").write_bytes(emit(new))
+            # Shared ID with a geometry change in another cell is excluded.
+            for folder, shape in ((a, "old"), (b, "new")):
+                (folder/"35-118.json").write_bytes(emit([[*old[0][:5], shape]]))
+            roads = root/"roads"
+            roads.write_text("")
+            for source in (None, roads):
+                result = migration.atlas_changes(a, b, source)
+                self.assertEqual(result["metadata_only_ids"],
+                                 {src: 1 for src in names if src != "MRWA"})
+                self.assertEqual(result.get("osm_metadata_ids", {}), {})
+            for field, bad in ((2, 1), (4, True), (4, 4)):
+                row = old[0].copy()
+                row[field] = bad
+                (b/"35-117.json").write_bytes(emit([row]))
+                with self.assertRaises(ValueError):
+                    migration.atlas_changes(a, b)
+
     def test_distinguish_reordering_regrouping_metadata_and_geometry(self):
         row = ['a','OSM','12','highway track',0,'shape']
         other = ['b','GA','7','surface',0,'xyz']

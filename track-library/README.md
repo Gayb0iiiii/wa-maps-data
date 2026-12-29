@@ -1,6 +1,6 @@
 # Western Australia track library
 
-An offline SQLite overlay for the HZJ105 project. The December 2026 build uses the existing WA atlas selection as a comparison. It adds open road and track records, names, route membership, spatial search and checks for overlapping lines. The existing updater, signed feed, driving graph and private trip data are unchanged.
+An offline SQLite overlay for the HZJ105 project. The December 2026 build uses the existing WA atlas selection as a comparison. It adds open road and track records, names, route membership, spatial search and checks for overlapping lines. The [regional pipeline](REGIONAL.md) also builds a tiled edition from each map generation. The driving graph and private trip data remain separate.
 
 **Use this for map display and discovery.** Public access, permits, gates, current conditions and closures remain unknown. A vehicle track can cross private or restricted land. An unsealed surface or 4WD classification does not imply legal access. Check [Main Roads Travel Map](https://www.mainroads.wa.gov.au/travelmap/), [DBCA Park Alerts](https://parkalerts.dbca.wa.gov.au/) and applicable landholder or permit requirements.
 
@@ -29,7 +29,7 @@ Three examples to check first
 
 ## Use in the headunit
 
-Open the database read-only with SQLite 3 supporting FTS5 and RTree. No online connection or loadable spatial extension is needed. The existing atlas reader expects tiled JSON. This file needs a SQLite reader or a separate export step before device use. It has not been installed or tested on an Orange Pi.
+Open the database read-only with SQLite 3 supporting FTS5 and RTree. No online connection or loadable spatial extension is needed. Westward reads the tiled JSON edition directly from its bundled or signed atlas. The queries below are for the full research database. No Orange Pi test has been performed.
 
 Use `overlay` for the default map. It includes 202,861 primary records. `tracks` includes all 322,866 records, comprising primary, 64,985 alternate, 54,984 historical and 36 review records. Keep the historical and review records optional. `fourwd` includes all 16,756 explicitly tagged source sections, including overlapping records and recommendations. It preserves each provider's own wording in `fourwd_tag`.
 

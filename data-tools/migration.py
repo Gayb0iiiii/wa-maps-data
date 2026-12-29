@@ -4,6 +4,7 @@ import gzip
 from hashlib import sha256
 import json
 
+from atlas_identity import validate_row
 from regions import emit
 
 
@@ -54,21 +55,25 @@ def atlas_changes(prior, target, roads=None):
         right = b.read_bytes() if b.exists() else None
         old = json.loads(left) if left is not None else []
         new = json.loads(right) if right is not None else []
+        same = left == right
+        for source, rows in ((before, old), (after, new)):
+            for row in rows:
+                _, src, uid, desc, flags, shape = validate_row(row)
+                # Equal cells cancel from both multisets. Only the frozen OSM
+                # starter projection needs all old descriptions for a shared ID.
+                if not same or (roads is not None and src == 'OSM'):
+                    source[src, uid].append((shape, desc, flags))
         if left is None or right is None:
             counts['added' if left is None else 'removed'] += 1
         else:
-            counts['unchanged' if left == right else cell_cause(old,new)] += 1
-        if roads is not None:
-            for source, rows in ((before, old),(after, new)):
-                for _, src, uid, desc, flags, shape in rows:
-                    if src == 'OSM':
-                        source[uid].append((shape,desc,flags))
-    result = dict(cells=dict(counts))
+            counts['unchanged' if same else cell_cause(old,new)] += 1
+    # A geometry edit in any cell rules out a metadata-only classification.
+    changed = {key for key in before.keys() & after.keys()
+               if sorted(before[key]) != sorted(after[key])
+               and sorted(r[0] for r in before[key]) == sorted(r[0] for r in after[key])}
+    result = dict(cells=dict(counts), metadata_only_ids=dict(Counter(src for src, _ in changed)))
     if roads is not None:
-        # Only compare properties for the same ID and full geometry multiset.
-        pending = {uid for uid in before.keys() & after.keys()
-                   if sorted(before[uid]) != sorted(after[uid])
-                   and sorted(r[0] for r in before[uid]) == sorted(r[0] for r in after[uid])}
+        pending = {uid for src, uid in changed if src == 'OSM'}
         matches = Counter()
         with roads.open(encoding='utf-8') as stream:
             for line in stream:
@@ -76,7 +81,7 @@ def atlas_changes(prior, target, roads=None):
                 uid = str(uid)
                 if uid in pending:
                     fields = starter_fields(tags, aliases)
-                    ok = all((desc, flags) == fields for _, desc, flags in before[uid])
+                    ok = all((desc, flags) == fields for _, desc, flags in before['OSM', uid])
                     matches['starter_projection_matches' if ok else 'starter_projection_differs'] += 1
                     pending.remove(uid)
         if pending:

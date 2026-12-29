@@ -165,6 +165,7 @@ def recheck(folder, body, old, previous, donors):
             and report['baseline_sequence'] == old.get('sequence')
             and report['baseline_sha256'] == sha(canonical(old))
             and body['osm'] >= old['osm'], 'wrong signing baseline')
+    manifest.check_track_sources(old, body['sources'].get('tracks'), signed=True)
     if previous is not None:
         # Regional replication and signed release numbers are independent.
         # A fresh snapshot and a replay may have different PBF header bytes.
@@ -188,6 +189,7 @@ def recheck(folder, body, old, previous, donors):
     recipes, stats = object_delta.prepare(old,body,computed,donors,folder)
     require(recipes == body.get('deltas',{}) and stats == report['delta_projection'],
             'delta binding mismatch')
+    manifest.verify_track_archive(folder/'objects', body['files'], body['sources'])
 
 
 def verify_budget(body, report):

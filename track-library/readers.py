@@ -261,8 +261,12 @@ INPUTS = {"OSM": "western-australia-latest.osm.pbf", "GA": "ga",
           "OV": "community/overture_tracks.geojson"}
 
 
-def read(root):
+def read(root, *, pbf=None, ga_cache=None):
     paths = {k: root / v for k, v in INPUTS.items()}
+    if pbf is not None:
+        paths["OSM"] = pbf
+    if ga_cache is not None:
+        paths["GA"] = ga_cache
     places, rows, quarantine = [], [], []
     seen = set()
     # Order matters for exact duplicates. OSM has richer restrictions, GA is historical.

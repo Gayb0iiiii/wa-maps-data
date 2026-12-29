@@ -11,7 +11,7 @@ import tempfile
 import os
 import importlib.metadata
 
-import download_ga, upstream, regions, restore, qa
+import download_ga, upstream, regions, restore, qa, atlas_archive
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -81,6 +81,20 @@ def graph_config(tiles):
     return protocol.canonical(config)
 
 
+def build_collection(cache, work, pbf, osm, ga, old, prior):
+    """Use the exact map generation's OSM and GA snapshots for the 4WD layer."""
+    (work/'collection-inputs.json').write_bytes(protocol.canonical(dict(osm=osm, ga=ga)))
+    execute([sys.executable, ROOT/'track-library/regional.py', cache, pbf,
+             'collection-inputs.json'], work, timeout=3000)
+    extra = protocol.parse((work/'supplement.json').read_bytes())
+    manifest.check_track_sources(old, extra)
+    args = [sys.executable, HERE/'catalogue.py', 'pack/map.db', 'web/atlas']
+    if prior is not None:
+        args.append(prior)
+    execute([*args, '--library', 'collection.sqlite'], work)
+    return extra
+
+
 def build(cache, work, old):
     qa.check(sys.version_info[:2]==(3,12) and importlib.metadata.version('pyvalhalla')=='3.9.3','incompatible runtime')
     qa.check(shutil.disk_usage(work).free>5*1024**3, 'building requires 5 GiB free')
@@ -102,13 +116,11 @@ def build(cache, work, old):
     # against the existing starter inventory or signed predecessor first.
     donors=cache/('sequence-'+str(old['sequence']) if 'sequence' in old else 'starter')
     prior=donors/'atlas'
-    atlas_args=[sys.executable,HERE/'catalogue.py','pack/map.db','web/atlas']
     if prior.exists() or prior.is_symlink():
         verified_atlas(prior,old['files'])
-        atlas_args.append(prior)
     else:
         prior=None
-    execute(atlas_args,work)
+    extra=build_collection(cache, work, pbf, osm, ga, old, prior)
     qa.check(download_ga.digest(ga_root)==ga['sha256'],'GA data changed during build')
     feed=work/'feed'
     regions.build(work,feed)
@@ -122,7 +134,11 @@ def build(cache, work, old):
     report=compare(old,desc,pack=target/'pack')
     # Measure verified transport separately, retaining the whole-object gate.
     recipes, report['delta_projection'] = object_delta.prepare(old, desc, report, donors, feed)
-    report['sources']=dict(osm=osm,ga=ga)
+    extra['archive'] = atlas_archive.build(feed/'objects', inv['files'], work/'atlas.zip')
+    report['sources']=dict(osm=osm,ga=ga,tracks=extra)
+    report['collection']=dict(archive=extra['archive'],stale=extra['stale'],
+                              counts=json.loads((target/'web/atlas/index.json').read_bytes())['sources'])
+    print('4WD sources ' + json.dumps(extra,sort_keys=True),flush=True)
     manifest.account_transfer(desc, old, report, recipes)
     report['baseline_sha256']=protocol.sha(protocol.canonical(old))
     report['baseline_sequence']=old.get('sequence')

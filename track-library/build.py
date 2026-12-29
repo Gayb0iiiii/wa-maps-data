@@ -33,11 +33,14 @@ def encode_batch(shapes):
     return [data[a:b].decode("ascii") for a, b in zip(offsets, offsets[1:])]
 
 
-def insert(db, rows, places, quarantine, duplicates, isolated, overlap, proposals, hashes):
+def insert(db, rows, places, quarantine, duplicates, isolated, overlap, proposals, hashes, editions=None):
     db.executescript((HERE / "schema.sql").read_text())
     db.executemany("INSERT INTO sources VALUES(?,?,?,?,?,?,?)",
                    [(k, *v, hashes.get(k)) for k, v in SOURCES.items()])
     db.executemany("INSERT INTO metadata VALUES(?,?)", META.items())
+    if editions:
+        db.execute("UPDATE metadata SET value=? WHERE key='built_from'", ("Regional build, see sources",))
+        db.executemany("UPDATE sources SET edition=? WHERE source=?", [(v, k) for k,v in editions.items()])
     db.executemany("INSERT INTO guides VALUES(?,?,?)",
                    [(title, "https://trailswa.com.au/trails/trail/" + slug, json.dumps(aliases))
                     for title, slug, aliases in GUIDES])
@@ -112,7 +115,7 @@ def insert(db, rows, places, quarantine, duplicates, isolated, overlap, proposal
     """)
 
 
-def verify(db):
+def verify(db, *, reference=True):
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or db.execute("PRAGMA foreign_key_check").fetchone():
         raise ValueError("Database integrity failure")
     for query in [
@@ -127,12 +130,14 @@ def verify(db):
             raise ValueError(query)
     if db.execute("SELECT rtreecheck('bounds')").fetchone() != ("ok",):
         raise ValueError("Damaged RTree")
+    if not reference:
+        return
     for phrase in ("Holland Track", "Kidson Road", "Kennedy Range Loop", "CSR", "Dixie Road"):
         if not db.execute("SELECT 1 FROM search WHERE search MATCH ?", ('"'+phrase+'"',)).fetchone():
             raise ValueError("Missing expected search result for " + phrase)
 
 
-def save(dest, hashes, data):
+def save(dest, hashes, data, *, editions=None):
     if dest.exists():
         raise FileExistsError(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -140,9 +145,9 @@ def save(dest, hashes, data):
         tmp = Path(temp) / "library.sqlite"
         with closing(sqlite3.connect(tmp)) as db:
             db.execute("PRAGMA cache_size=-180000")
-            insert(db, *data, hashes)
+            insert(db, *data, hashes, editions)
             db.commit()
-            verify(db)
+            verify(db, reference=editions is None)
         tmp.rename(dest)
 
 

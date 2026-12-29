@@ -1,5 +1,6 @@
 """Immutable full targets. No live keys, network writes or edits to native tiles."""
 import base64
+import datetime as dt
 import gzip
 import json
 import math
@@ -7,17 +8,23 @@ from pathlib import Path
 import sys
 import re
 import shutil
+import tempfile
 
+import atlas_archive
 from change_plan import compare, signed_objects
 import object_delta
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'client'))
-from protocol import ASSET, COMMON, MIB, canonical, check_files, sha, require, manifest, channel, verify_object
+from protocol import ASSET, COMMON, MIB, Refused, canonical, check_files, sha, require, manifest, channel, verify_object
 
 CREDITS=[
     '© OpenStreetMap contributors via Geofabrik. https://www.openstreetmap.org/copyright',
     'OSM derivative and joint directory under ODbL 1.0. https://opendatacommons.org/licenses/odbl/1-0/',
     '© Commonwealth of Australia (Geoscience Australia) 2016. TOPO250K Roads 434, WA Track selection, reprojected, rounded and grouped. Historical reference only. https://creativecommons.org/licenses/by/4.0/',
+    'Geoscape Roads © Geoscape Australia, via Geoscience Australia. https://geoscape.com.au/legal/data-copyright-and-disclaimer/',
+    'The Commissioner of Main Roads is the creator and owner of the data and Licenced Material, which is accessed pursuant to a Creative Commons (Attribution) Licence, which has a disclaimer of warranties and limitation of liability.',
+    'National Roads, Main Roads WA and additional historical TOPO250K roads selected, reprojected, rounded, matched and indexed. https://creativecommons.org/licenses/by/4.0/',
+    'Overture Maps Foundation transportation, TomTom, © OpenStreetMap contributors (ODbL). https://docs.overturemaps.org/attribution/ · Wikidata contributors (CC0).',
     'Guide names and links only. Access and road conditions unknown unless separately verified.',
     'Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)'
 ]
@@ -112,17 +119,120 @@ def envelope(value,sign):
     return canonical(dict(signed=value,signature=base64.b64encode(sign(canonical(value))).decode()))
 
 
+# Independent signer checks for the reviewed input set. These floors mirror
+# track-library/refresh.py without loading any downloader in the signing job.
+# A zero revision is an edition without a live revision clock.
+TRACK_FLOORS = {
+    'NR': (1797481136546, 160000), 'PAVE': (1798045369000, 100),
+    'MRWA': (1798492660808, 150000), 'GA_EXTRA': (0, 8000),
+    'OV': (0, 32), 'WD': (0, 2),
+}
+
+
+def track_timestamp(value):
+    require(isinstance(value, str) and re.fullmatch(
+        r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)',
+        value), 'invalid track retrieval timestamp')
+    try:
+        return dt.datetime.fromisoformat(value)
+    except ValueError:
+        raise Refused('invalid track retrieval timestamp') from None
+
+
+def check_track_sources(old, extra, *, signed=False):
+    """Validate input supplement, audit record or compact signed watermark."""
+    previous = old.get('sources', {}).get('tracks')
+    if previous is None and extra is None:
+        return
+    if previous is not None:
+        require(type(previous) is dict and type(previous.get('sources')) is dict
+                and previous['sources'].keys() == TRACK_FLOORS.keys(), 'invalid prior track sources')
+    require(type(extra) is dict and type(extra.get('sources')) is dict
+            and extra['sources'].keys() == TRACK_FLOORS.keys(), 'missing track source')
+    fields = {'sources', 'sha256', 'stale'}
+    if not signed:
+        fields.add('retrieved')
+    if signed or 'archive' in extra:
+        fields.add('archive')
+        archive = extra.get('archive')
+        require(type(archive) is dict and set(archive) == {'sha256', 'size'}
+                and isinstance(archive['sha256'], str) and re.fullmatch('[0-9a-f]{64}', archive['sha256'])
+                and type(archive['size']) is int and 0 < archive['size'] <= atlas_archive.MAX_ZIP,
+                'invalid track atlas archive')
+    require(set(extra) == fields, 'unexpected track watermark fields')
+    records = extra['sources']
+    pins = json.loads((Path(__file__).resolve().parents[1]/'track-library/snapshot.json').read_bytes())
+    latest = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=5)
+    identity = {}
+    stamps = {}
+    for code, row in records.items():
+        pinned = code in ('OV', 'WD')
+        keys = {'retrieved', 'edition', 'objects', 'revision', 'stale', 'sha256'}
+        if pinned:
+            keys.add('pinned')
+        require(type(row) is dict and set(row) == keys, 'invalid track source fields')
+        floor, count = TRACK_FLOORS[code]
+        revision = row['revision']
+        stamps[code] = track_timestamp(row['retrieved'])
+        require(type(revision) is int and floor <= revision <= latest.timestamp()*1000
+                and (floor > 0 or revision == 0) and stamps[code] <= latest
+                and type(row['objects']) is int and count <= row['objects'] < 2**53
+                and type(row['stale']) is bool and isinstance(row['edition'], str)
+                and row['edition'].strip() and row['edition'].isprintable()
+                and isinstance(row['sha256'], str) and re.fullmatch('[0-9a-f]{64}', row['sha256']),
+                'invalid track source')
+        if pinned:
+            require(row['pinned'] is True and not row['stale'] and row['objects'] == count,
+                    'invalid pinned track source')
+        if revision == floor:
+            require(row['sha256'] == pins[code], 'unreviewed track source')
+        identity[code] = [row['sha256'], row['edition'], revision, row['objects']]
+        if previous is not None:
+            prior = previous['sources'][code]
+            require(type(prior) is dict and type(prior.get('revision')) is int
+                    and {'retrieved', 'sha256', 'objects'} <= prior.keys(), 'invalid prior track source')
+            require(revision >= prior['revision'] and stamps[code] >= track_timestamp(prior['retrieved']),
+                    'track source rollback')
+            if (revision and revision == prior['revision']) or row['sha256'] == prior['sha256']:
+                require(row['sha256'] == prior['sha256'] and row['objects'] == prior['objects'],
+                        'conflicting track source revision')
+    # Match the refresh cache identity exactly, independent of acquisition times.
+    require(extra['sha256'] == sha(json.dumps(identity, sort_keys=True).encode()),
+            'track generation digest mismatch')
+    stamp = max(stamps.values()) if signed else track_timestamp(extra['retrieved'])
+    require(extra['stale'] is any(row['stale'] for row in records.values())
+            and all(stamps[k] <= stamp if row['stale'] else stamps[k] == stamp
+                    for k, row in records.items()), 'inconsistent track freshness')
+
+
+def verify_track_archive(objects, files, sources):
+    """Recreate the exact proposed download before any signing operation."""
+    if 'tracks' in sources:
+        with tempfile.TemporaryDirectory() as temp:
+            rebuilt = atlas_archive.build(objects, files, Path(temp)/'atlas.zip')
+        require(rebuilt == sources['tracks']['archive'], 'track atlas archive mismatch')
+
+
 def watermarks(report):
     sources=report['sources']
     osm,ga=sources['osm'],sources['ga']
-    # The tiny pointer includes effective watermarks only. Full provenance is recorded separately.
-    return dict(osm={k:osm[k] for k in ('timestamp','sequence','sha256')},
+    # The pointer includes the effective watermarks, with the aggregate
+    # acquisition time recorded separately in the audit.
+    result = dict(osm={k:osm[k] for k in ('timestamp','sequence','sha256')},
                 ga={k:ga.get(k) for k in ('retrieved','sha256','survey_date','stale')},
                 dbca='unknown',main_roads='unknown')
+    if 'tracks' in sources:
+        extra = sources['tracks']
+        require(type(extra) is dict and 'archive' in extra, 'missing track atlas archive')
+        check_track_sources({}, extra)
+        result['tracks'] = dict(sha256=extra['sha256'], archive=extra['archive'],
+                                stale=extra['stale'], sources=extra['sources'])
+    return result
 
 
 def layout(inv, prev, sources, commit, recipes):
     """Share URL allocation and deduplication between projection and assembly."""
+    check_track_sources(prev, sources.get('tracks'), signed=True)
     seq = prev.get('sequence', 0)+1
     prior=signed_objects(prev)
     by_raw={}
@@ -233,4 +343,7 @@ def seal(body,bundle,sign,public):
 
 def assemble(inv,prev,sources,commit,feed,bundle,sign,public, *, donors=None, expected_deltas=None):
     body=plan(inv,prev,sources,commit,feed,bundle,donors=donors,expected_deltas=expected_deltas)
+    # Local assembly only stages new compressed objects. Its feed still has
+    # every original, including logical files reused from a prior generation.
+    verify_track_archive(feed/'objects', inv['files'], sources)
     return seal(body,bundle,sign,public)

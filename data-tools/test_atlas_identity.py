@@ -34,6 +34,20 @@ class AtlasIdentityTests(unittest.TestCase):
         stabilize(groups,chunks,self.prior)
         self.assertEqual([v['id'] for v in groups.values()],['a','b'])
 
+    def test_new_native_ids_survive_metadata_only_changes(self):
+        ids = [('NR', 'rdsbnm-vNLr-p49'), ('OV', '054cc588-7e9d-473b-a69f-b1687620d153'),
+               ('PAVE', '20'), ('GA_EXTRA', '20'), ('MRWA', '20')]
+        self.prior_groups([self.old_group],
+                          [['anchor', src, uid, '', 0, 'shape'] for src, uid in ids])
+        group = dict(self.old_group, id='current')
+        rows = [['current', src, uid, 'caution', 3, 'new'] for src, uid in ids]
+        stabilize({'group': group}, {'35-117': rows}, self.prior)
+        self.assertEqual(rows, [['anchor', src, uid, 'caution', 3, 'new'] for src, uid in ids])
+        for source, uid in [('NR', '20'), ('OV', 'not-a-uuid'), ('GA_EXTRA', 20), ('X', '20')]:
+            with self.assertRaises(ValueError):
+                stabilize({'group': dict(self.old_group)},
+                          {'35-117': [['anchor', source, uid, '', 0, 'shape']]}, self.prior)
+
     def test_baseline_wrong_hash_or_extra_file_rejected(self):
         p=self.prior/'35-117.json'
         p.write_bytes(p.read_bytes().replace(b'private',b'public!'))

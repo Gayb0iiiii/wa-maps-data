@@ -2,7 +2,7 @@
 
 Use the included builder on a separate build machine. The SQLite file and the HTML comparison both work offline. Extract the ZIP first. No map server, web framework or SQLite extension download is required to view the comparison.
 
-The source tree starts in `builder/track-library` in the download or `track-library` in the wa-maps-data checkout. The sibling `data-tools` directory holds the original atlas selection, attribution and alias helpers from commit dc07b8639bcda34c8019fa886cd7b735106a9aee. This standalone build does not touch the publishing workflow.
+The source tree starts in `builder/track-library` in the download or `track-library` in the wa-maps-data checkout. The sibling `data-tools` directory supplies the atlas selection, attribution and alias helpers. These instructions reproduce the standalone survey. For the current map generation use the [regional pipeline](REGIONAL.md).
 
 ## Reproduce from the verified input cache
 

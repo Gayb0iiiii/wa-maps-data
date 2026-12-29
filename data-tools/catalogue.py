@@ -19,6 +19,7 @@ import re
 import sqlite3
 import sys
 
+import collection
 import polyline
 from scipy.spatial import cKDTree
 from shapely.geometry import LineString, MultiLineString, Point
@@ -79,15 +80,19 @@ class Record:
     name: str
     pts: list
     source: str
-    uid: int
+    uid: int | str
     desc: str
     flags: int
     aliases: dict
     nodes: list
+    part: int = 0
+    supplemental: bool = False
+    extra: tuple = ()
+    mode: str = ""
 
     def order(self):
         # Original way IDs outrank GA object IDs, which may be reissued.
-        return self.source != "OSM", self.uid, self.pts if self.source == "GA" else ()
+        return self.source != "OSM", self.supplemental, self.source, self.uid, self.pts if self.source == "GA" else (), self.part
 
 
 def ordered(rec, keys):
@@ -134,7 +139,7 @@ def read_sources(quarantine):
             if not parts:
                 raise ValueError("empty GA geometry")
             seen_parts = set()
-            for part in parts:
+            for number, part in enumerate(parts):
                 pts = [(y, x) for x, y in part]
                 # The starter's 5-decimal GA export contains this exact zero-length
                 # path. Keep its provenance but do not draw it or infer a replacement.
@@ -148,7 +153,7 @@ def read_sources(quarantine):
                 seen_parts.add(tuple(pts))
                 name = " ".join((attr["name"] or "").split()).title()
                 desc = "Topographic reference · " + (attr["formation"] or "unknown surface") + " · access unknown"
-                yield Record(name, pts, "GA", uid, desc, 0, {}, [])
+                yield Record(name, pts, "GA", uid, desc, 0, {}, [], part=number)
     if set(ids) != set(expected):
         raise ValueError("GA coverage mismatch")
 
@@ -164,13 +169,16 @@ def components(records):
         return i
     touches = {}
     for i, row in enumerate(records):
-        keys = row.nodes if row.source == "OSM" else [row.pts[0], row.pts[-1]]
+        keys = row.nodes if row.source == "OSM" and not row.supplemental else [
+            (row.source, tuple(row.pts[0])), (row.source, tuple(row.pts[-1]))]
         for key in keys:
             a, b = root(i), root(touches.setdefault(key, i))
             parent[max(a, b)] = min(a, b)
     bins = defaultdict(list)
     for i, row in enumerate(records):
         bins[root(i)].append(row)
+    if records[0].supplemental:
+        return list(bins.values())
     osm = [rows for rows in bins.values() if rows[0].source == "OSM"]
     topo = [rows for rows in bins.values() if rows[0].source == "GA"]
     result = list(osm)
@@ -211,7 +219,7 @@ def evidence(g, alias, source, uid, tag, at, confidence):
         g["evidence"].append(item)
 
 
-def build(database, dest, prior=None):
+def build(database, dest, prior=None, library=None):
     dest.mkdir(parents=True, exist_ok=True)
     if any(dest.iterdir()):
         raise ValueError("atlas destination must be empty")
@@ -240,6 +248,8 @@ def build(database, dest, prior=None):
         for tag, values in sorted(r.aliases.items()):
             for alias in values.split(";"):
                 evidence(g, alias, r.source, r.uid, tag, r.pts[len(r.pts)//2], "source-tag")
+        if library is not None:
+            collection.annotate(g, r, evidence)
         g["count"] += 1
         g["tag"] |= bool(r.flags & 1)
         g["r"] |= bool(r.flags & 2)
@@ -256,9 +266,18 @@ def build(database, dest, prior=None):
         sources[r.source] += 1
 
     quarantine = []
-    for r in read_sources(quarantine):
+    records = read_sources(quarantine)
+    if library is not None:
+        records = collection.extend(records, library, Record)
+    for r in records:
         key = norm(r.name)
         if key:
+            # Supplements get independent identities. Only exact endpoints within
+            # one provider can group adjacent sections, never a shared alias.
+            if r.supplemental:
+                key = f"+{r.source}:{key}"
+            if r.mode in ("possible", "route"):
+                key = f"?{r.source}:{r.mode}:{key}"
             named[key].append(r)
         else:
             area = town(r.pts[len(r.pts)//2])
@@ -321,7 +340,13 @@ def build(database, dest, prior=None):
     for tile, rows in chunks.items():
         dump(tile, sorted(rows))
     dump("overview", overview_order(dict(roads=sorted(roads), places=places), prior))
-    dump("index", dict(groups=[groups[k] for k in sorted(groups)], tiles=dict(sorted(bounds.items())),
+    extension = {}
+    if library is not None:
+        by_id = {g["id"]: g for g in groups.values()}
+        extension = dict(collectionVersion=1, osmGroups={
+            uid: gid for rows in chunks.values() for gid, src, uid, *_ in rows
+            if src=="OSM" and not by_id[gid]["u"]})
+    dump("index", dict(**extension, groups=[groups[k] for k in sorted(groups)], tiles=dict(sorted(bounds.items())),
                        sources=sources, defaultAccess="unknown", closureStatus="unknown",
                        overlayOnly=True, quarantine=quarantine, unnamedGrouping="nearest town",
                        aliasCoordinates="WGS84 latitude,longitude or null for an unlocated reference"))
@@ -329,4 +354,11 @@ def build(database, dest, prior=None):
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]) if len(sys.argv)==4 else None)
+    import argparse
+    cli = argparse.ArgumentParser()
+    cli.add_argument("database", type=Path)
+    cli.add_argument("dest", type=Path)
+    cli.add_argument("prior", type=Path, nargs="?")
+    cli.add_argument("--library", type=Path)
+    args = cli.parse_args()
+    build(args.database, args.dest, args.prior, args.library)

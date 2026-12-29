@@ -6,6 +6,37 @@ import re
 from pathlib import Path
 
 
+# Native identities are scoped to a layer. Never coerce a GERS or National
+# Roads ID to a number. A small number of rds IDs use mixed-case URL-safe
+# tokens instead of lowercase hex. Retain the starter OSM/GA digit grammar.
+SOURCE_IDS = {
+    'OSM': re.compile(r'[0-9]+'),
+    'GA': re.compile(r'[0-9]+'),
+    'NR': re.compile(r'rds[A-Za-z0-9_-]{12}'),
+    'MRWA': re.compile(r'[1-9][0-9]*'),
+    'PAVE': re.compile(r'[1-9][0-9]*'),
+    'OV': re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'),
+    'GA_EXTRA': re.compile(r'[1-9][0-9]*'),
+}
+
+
+def validate_source(src, uid):
+    if (not isinstance(src, str) or src not in SOURCE_IDS or
+            not isinstance(uid, str) or not SOURCE_IDS[src].fullmatch(uid)):
+        raise ValueError('bad source reference')
+
+
+def validate_row(row):
+    if not isinstance(row, (list, tuple)) or len(row) != 6:
+        raise ValueError('bad atlas row')
+    gid, src, uid, desc, flags, shape = row
+    validate_source(src, uid)
+    if (not all(isinstance(v, str) for v in (gid, desc, shape)) or
+            type(flags) is not int or not 0 <= flags <= 3):
+        raise ValueError('bad atlas metadata')
+    return row
+
+
 def verified_atlas(folder, files):
     """A starter inventory or signed predecessor must authenticate every atlas file."""
     folder = Path(folder)
@@ -45,9 +76,12 @@ def overview_order(current, prior):
 def identities(groups, chunks):
     parts = {gid: [] for gid in groups}
     for rows in chunks:
-        for gid, src, uid, _, _, shape in rows:
+        for row in rows:
+            gid, src, uid, _, _, shape = validate_row(row)
             if gid not in parts:
                 raise ValueError('unknown atlas group in cell')
+            if 'sources' in groups[gid] and src not in groups[gid]['sources']:
+                raise ValueError('atlas group missing source')
             parts[gid].append((src, uid, shape))
     members = {gid: frozenset((src, uid) for src, uid, _ in rows) for gid, rows in parts.items()}
     owners = Counter(source for ids in members.values() for source in ids)
