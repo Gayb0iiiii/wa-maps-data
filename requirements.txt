@@ -14,6 +14,7 @@ numpy==2.3.5
 osmium==4.4.0
 polyline==2.0.5
 pycparser==3.0
+pyproj==3.8.0
 pyvalhalla==3.9.3
 requests==2.34.2
 scipy==1.17.0

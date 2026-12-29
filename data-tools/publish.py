@@ -20,6 +20,8 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import requests
 
+import atlas_archive
+
 # Load the reviewed client's wire validation from this exact checkout.
 _spec = importlib.util.spec_from_file_location(
     'wa_protocol', Path(__file__).resolve().parents[1] / 'client' / 'protocol.py')
@@ -38,7 +40,7 @@ MAX_CHANNEL = 64 * 1024
 HASH = re.compile('[a-f0-9]{64}')
 CDN = {'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}
 ASSET = re.compile(re.escape(BASE) + r'wa-[1-9][0-9]{0,15}(?:-[1-9][0-9]{0,5}/[a-f0-9]{64}\.gz'
-                   r'|-database/(?:database\.zip|initial\.json)|/manifest\.json|-channel/channel\.json)')
+                   r'|-database/(?:database\.zip|atlas\.zip|initial\.json)|/manifest\.json|-channel/channel\.json)')
 NOTICE = ('Offline WA map data. © OpenStreetMap contributors via Geofabrik, '
           '[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). '
           'Historical TOPO250K Roads, © Commonwealth of Australia '
@@ -219,12 +221,15 @@ class GitHub:
             require(len(records) == 1 and records[0]['immutable'] is True and
                     records[0]['draft'] is False, 'Missing immutable dependency')
 
-    def draft(self, tag, commit, stable, manifest_hash, verify_only, guard=None):
+    def draft(self, tag, commit, stable, manifest_hash, verify_only, guard=None, *, atlas=False):
         # Include drafts, which may be invisible to the by-tag endpoint.
         seq = tag.split('-')[1]
         text = (NOTICE + f'\n\n[Complete database]({BASE}wa-{seq}-database/database.zip) '
                 f'[Format and attribution](https://github.com/{REPO}/blob/{commit}/DATABASE.md)' + '\n\nManifest SHA-256 ' + manifest_hash +
                 f'\n\n[Build source and notices](https://github.com/{REPO}/tree/{commit})')
+        if atlas:
+            text += (f'\n\n[Westward 4WD track atlas]({BASE}wa-{seq}-database/atlas.zip) '
+                     f'[Track sources and attribution](https://github.com/{REPO}/blob/{commit}/track-library/SOURCES.md)')
         candidates = self.index()[tag]
         require(len(candidates) <= 1, 'Duplicate releases')
         if candidates:
@@ -252,9 +257,10 @@ class GitHub:
                 return found
         raise RuntimeError('Too many release assets')
 
-    def release(self, tag, assets, commit, manifest_hash, final_guard=None, *, verify_only=False, draft_guard=None):
+    def release(self, tag, assets, commit, manifest_hash, final_guard=None, *, verify_only=False,
+                draft_guard=None, atlas=False):
         stable = final_guard is not None
-        obj = self.draft(tag, commit, stable, manifest_hash, verify_only, draft_guard)
+        obj = self.draft(tag, commit, stable, manifest_hash, verify_only, draft_guard, atlas=atlas)
         require(not verify_only or obj['draft'] is False, 'Unfinished release')
         require(type(obj['id']) is int and obj['tag_name'] == tag and
                 obj['target_commitish'] == commit, 'Release identity mismatch')
@@ -386,6 +392,13 @@ def publish(bundle: Path, expected_previous_sha256: str | None, commit: str, pub
             and channel['manifest_sha256'] == sha(manifest_data) and
             channel['manifest_url'] == BASE + f'wa-{n}/manifest.json', 'Wrong manifest binding')
     require(manifest['files'] and not (bundle / 'objects').is_symlink(), 'Missing files or link')
+    tracks = manifest['sources'].get('tracks')
+    atlas = isinstance(tracks, dict) and 'archive' in tracks
+    if atlas:
+        signed_archive = tracks['archive']
+        require(isinstance(signed_archive, dict) and set(signed_archive) == {'sha256', 'size'} and
+                isinstance(signed_archive['sha256'], str) and HASH.fullmatch(signed_archive['sha256']) and
+                protocol.integer(signed_archive['size'], atlas_archive.MAX_ZIP), 'Invalid signed atlas archive')
     shards = defaultdict(dict)
     reused = set()
     assets = list(manifest['files'].values())
@@ -427,9 +440,17 @@ def publish(bundle: Path, expected_previous_sha256: str | None, commit: str, pub
             if not path.exists():
                 with path.open('xb') as out:
                     out.write(public_bytes(url,size,digest,size))
+        # Recreate the companion from the complete set, including reused
+        # objects. Fail before the first draft if the signed bytes disagree.
+        if atlas:
+            companion = location/'atlas.zip'
+            built = atlas_archive.build(bundle/'objects', manifest['files'], companion)
+            require(built == signed_archive, 'Signed atlas archive mismatch')
         offer = database(bundle, manifest, manifest_data, location)
         verify = phase in ('finish','confirm')
         contents = {'database.zip':offer}
+        if atlas:
+            contents['atlas.zip'] = (companion, signed_archive['sha256'], signed_archive['size'])
         initial = bundle/'initial.json'
         ticket_guard = None
         if initial.exists():
@@ -447,18 +468,20 @@ def publish(bundle: Path, expected_previous_sha256: str | None, commit: str, pub
                 require(now + 180 < auth['expires'] <= now + 7*86400, 'initial ticket expires too soon')
             contents['initial.json'] = (initial,sha(data),len(data))
         api.release(f'wa-{n}-database', contents, commit, sha(manifest_data),
-                    draft_guard=ticket_guard, verify_only=verify or (phase == 'stage' and shard != 0))
+                    draft_guard=ticket_guard, verify_only=verify or (phase == 'stage' and shard != 0),
+                    atlas=atlas)
     if phase == 'stage':
         if tags:
-            api.release(tags[shard], shards[tags[shard]], commit, sha(manifest_data))
+            api.release(tags[shard], shards[tags[shard]], commit, sha(manifest_data), atlas=atlas)
         return 'Staged only'
     for tag, assets in sorted(shards.items()):
-        api.release(tag, assets, commit, sha(manifest_data), verify_only=verify)
+        api.release(tag, assets, commit, sha(manifest_data), verify_only=verify, atlas=atlas)
     api.release(f'wa-{n}', {'manifest.json': (manifest_file, sha(manifest_data), len(manifest_data))},
-                commit, sha(manifest_data), verify_only=confirming)
+                commit, sha(manifest_data), verify_only=confirming, atlas=atlas)
     tag = f'wa-{n}-channel'
     api.release(tag, {'channel.json': (channel_file, sha(channel_data), len(channel_data))}, commit,
-                sha(manifest_data), verify_only=confirming, final_guard=lambda: api.previous(n, expected_previous_sha256, public_key))
+                sha(manifest_data), verify_only=confirming, atlas=atlas,
+                final_guard=lambda: api.previous(n, expected_previous_sha256, public_key))
     require(api.call('/releases/latest')['tag_name'] == tag, 'Latest pointer unconfirmed')
     public_bytes(LATEST, MAX_CHANNEL, sha(channel_data), len(channel_data))
     return WEB + 'tag/' + tag

@@ -36,5 +36,12 @@ export async function verifyChannel(input,floor) {
   const digest=hex(await crypto.subtle.digest('SHA-256',raw))
   requireOK(floor && Number.isSafeInteger(floor.sequence) && floor.sequence>0 && hash(floor.digest) &&
     (c.sequence>floor.sequence || (c.sequence===floor.sequence && digest===floor.digest)))
-  return Object.freeze({sequence:c.sequence,digest,osm:c.osm})
+  const result={sequence:c.sequence,digest,osm:c.osm}
+  if(Object.hasOwn(c.sources,'tracks')){
+    const t=c.sources.tracks,a=t?.archive
+    requireOK(hash(a?.sha256) && Number.isSafeInteger(a.size) && a.size>0 && a.size<=48000000 &&
+      typeof t.stale==='boolean')
+    result.atlas=Object.freeze({sha256:a.sha256,size:a.size,stale:t.stale||c.sources.ga?.stale===true})
+  }
+  return Object.freeze(result)
 }

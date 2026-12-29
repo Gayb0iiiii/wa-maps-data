@@ -43,3 +43,7 @@ The process builds in a new folder, validates the restored data, rejects any hol
     python3 data-tools/runner.py publish --cache "$CACHE" --public-key "$PUBLIC_KEY_FILE"
 
 No shell process should receive the secret as a command line argument. Do not trigger a second scheduler. Save the source audit from a successful sequence in Git after reviewing it for public-only data. Already published, interrupted or conflicting remote states require reconciliation as described above. Stop if the exact pending commit cannot be verified.
+
+## Westward companion
+
+For generations with `sources.tracks.archive`, publish and independently verify `atlas.zip` on the same immutable `wa-N-database` prerelease before making the channel current. The existing publisher does this as part of normal assembly and verification. Both signing paths recompute the archive from the complete regional inventory. Keep the reviewed `track-library/snapshot.json` with the checkout used by the signer. This adds no authority to install routing data or executable code. See [the first migration and later refreshes](track-library/REGIONAL.md).

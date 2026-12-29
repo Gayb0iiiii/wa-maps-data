@@ -15,7 +15,8 @@ COMMIT = 'a' * 40
 
 
 def envelope(key, **fields):
-    fields.update(schema='wa-regions-v1', valhalla='3.9.3', osm='2026-12-12', sources={'test': True})
+    fields.update(schema='wa-regions-v1', valhalla='3.9.3', osm='2026-12-12')
+    fields.setdefault('sources', {'test': True})
     signature = base64.b64encode(key.sign(p.protocol.canonical(fields))).decode()
     return json.dumps({'signed': fields, 'signature': signature}).encode()
 
@@ -127,6 +128,65 @@ class PublishTests(unittest.TestCase):
 
     def invoke(self, old=None):
         return p.publish(self.root, old, COMMIT, self.key.public_key().public_bytes_raw())
+
+    def bind_atlas(self, **changes):
+        import atlas_archive
+        path = self.root/'manifest.json'
+        fields = json.loads(path.read_bytes())['signed']
+        with TemporaryDirectory(dir=self.root) as tmp:
+            out = Path(tmp)/'atlas.zip'
+            info = atlas_archive.build(self.root/'objects', fields['files'], out)
+            expected = out.read_bytes()
+        fields['sources'] = {'tracks': {'archive': {**info, **changes}}}
+        signed = envelope(self.key, **fields)
+        path.write_bytes(signed)
+        pointer = self.root/'channel.json'
+        fields = json.loads(pointer.read_bytes())['signed']
+        fields.update(manifest_size=len(signed), manifest_sha256=p.sha(signed),
+                      sources={'tracks': {'archive': {**info, **changes}}})
+        pointer.write_bytes(envelope(self.key, **fields))
+        return expected
+
+    def test_signed_atlas_rebuilt_from_reused_objects_and_checked_publicly(self):
+        self.invoke()
+        self.assertNotIn('atlas.zip', self.github.last['body'])
+        self.assertNotIn(p.BASE + 'wa-1-database/atlas.zip', self.github.downloads)
+        previous = p.sha(self.github.downloads[p.LATEST])
+        self.generation(2, deletion=True)
+        expected = self.bind_atlas()
+        # The previous generation owns every object. A stray ZIP cannot be trusted.
+        (self.root/'atlas.zip').write_bytes(b'untrusted')
+        for path in (self.root/'objects').iterdir():
+            path.unlink()
+        self.invoke(previous)
+        link = p.BASE + 'wa-2-database/atlas.zip'
+        self.assertEqual(self.github.downloads[link], expected)
+        self.assertIn(link, self.github.last['body'])
+        self.assertIn(link, self.github.anon)
+        self.assertTrue(p.ASSET.fullmatch(link))
+        self.assertFalse(p.ASSET.fullmatch(p.BASE + 'wa-2/atlas.zip'))
+        self.assertFalse(p.ASSET.fullmatch(link + '?alternate'))
+
+    def test_incorrect_signed_atlas_never_writes(self):
+        for invalid in ({'sha256': '0' * 64}, {'size': 1}, {'size': True}, {'extra': True}):
+            self.bind_atlas(**invalid)
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(RuntimeError, 'atlas'):
+                self.invoke()
+        self.assertTrue(all(method == 'GET' for method, _ in self.github.calls))
+        self.assertFalse(self.github.drafts)
+
+    def test_anonymous_atlas_corruption_blocks_channel_and_recheck(self):
+        self.bind_atlas()
+        link = p.BASE + 'wa-1-database/atlas.zip'
+        self.github.reject = link
+        with self.assertRaisesRegex(RuntimeError, 'public integrity'):
+            self.invoke()
+        self.assertIsNone(self.github.last)
+        self.github.reject = None
+        self.invoke()
+        self.github.reject = link
+        with self.assertRaisesRegex(RuntimeError, 'public integrity'):
+            p.publish(self.root, None, COMMIT, self.key.public_key().public_bytes_raw(), phase='confirm')
 
     def test_alternatives_are_rechecked_and_sharded_before_channel(self):
         # Pure fixture. The fake origin intercepts all release and public reads.

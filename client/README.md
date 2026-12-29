@@ -130,3 +130,5 @@ the higher trusted floor on restart and fail closed on conflicting digests.
 Metadata alone cannot prove freshness, validate an installation, authorize
 downloads or replace the device's separately pinned key. This helper makes
 no network requests and never downloads or activates maps.
+
+When a signed channel provides `sources.tracks`, the result also includes a frozen `atlas` descriptor with SHA-256, byte length and a stale-source flag. Westward has its own data-only companion reader. The regional installer continues to verify the individual atlas objects with all other maps.

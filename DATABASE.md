@@ -36,3 +36,14 @@ For the hosted sequence-one bootstrap, initial.json is a separate, signed,
 expiring authorisation for this exact ZIP. It binds the original signed
 channel and archive length and SHA-256. Expiry affects first installation only.
 The machine-readable database offer must remain available after expiry.
+
+## 4WD attribution and downloads
+
+The additional `wa-N-database/atlas.zip` contains just the flat regional atlas JSON files. Use its byte length and SHA-256 in the verified `sources.tracks.archive` field. The regional database above contains the same data.
+
+- Geoscape Roads © Geoscape Australia, [copyright and disclaimer](https://geoscape.com.au/legal/data-copyright-and-disclaimer/), via [Geoscience Australia](https://pid.geoscience.gov.au/dataset/ga/147684).
+- [Main Roads Western Australia](https://catalogue.data.wa.gov.au/dataset/mrwa-road-network) and [pavement data](https://catalogue.data.wa.gov.au/dataset/mrwa-pavement-and-surfacing-state). The Commissioner of Main Roads is the creator and owner of the data and Licenced Material, which is accessed pursuant to a Creative Commons (Attribution) Licence, which has a disclaimer of warranties and limitation of liability.
+- These layers and additional historical TOPO250K roads are [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Lines were selected, transformed, rounded, compared and grouped. Search labels include inferred possible names.
+- [Overture Maps Foundation transportation](https://docs.overturemaps.org/attribution/), TomTom, © OpenStreetMap contributors, ODbL 1.0. [Wikidata contributors](https://www.wikidata.org/wiki/Wikidata:Licensing), CC0.
+
+Check current permissions and closures independently.

@@ -16,12 +16,16 @@ Regions.py emits a complete inventory plus gzip objects stored by SHA-256. The b
 
 Restore.py reconstructs the existing SQLite and routing layout on local disk from already trusted, authenticated objects. It does not fetch or verify signatures. Run it only against trusted local builds. It never writes to an existing destination. The whole local database is rebuilt in staging even for small edits. Network transfers can be regional. This separation avoids relying on unstable SQLite page offsets. The web/atlas directory in a staged release must switch in sync with pack. The current installer copies web assets at install time. A new updater must handle both, separate from any app binaries, and leave the trip database alone. No GPU or vehicle hardware is needed to test the kit.
 
-## Sources
+## Starter sources
 
 - © OpenStreetMap contributors via Geofabrik, 12 Dec 2026, https://www.openstreetmap.org/copyright and https://download.geofabrik.de/australia-oceania/australia/western-australia.html
 - © Commonwealth of Australia (Geoscience Australia) 2016, TOPO250K Roads, https://services.ga.gov.au/gis/rest/services/Topographic_Base_Map/MapServer/434 under https://creativecommons.org/licenses/by/4.0/ . WA envelope and track class selected, coordinates rounded, names grouped. Retrieved 13 Dec 2026. Historical reference only.
 - https://trailswa.com.au/trails/trail-types/4wd for nine linked guides. https://library.dbca.wa.gov.au/FullTextFiles/023854.pdf for the Lennard Track name. Short search terms such as CSR are manually curated. Other variants come from OSM way tags.
 - Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI). See NOTICE and LICENSE.
+
+## Regional 4WD collection
+
+See [acquisition, matching and release checks](track-library/REGIONAL.md) and [attribution](track-library/SOURCES.md). The original v1 line tuple is unchanged. Source IDs are strings scoped to the provider, including mixed-case National Roads IDs. The optional index fields `collectionVersion: 1`, `osmGroups` and group `mapped` support Westward search. New builds bind the deterministic companion ZIP by size and SHA-256 in `sources.tracks.archive` on both signed documents. The ZIP is an alternative way to read the atlas objects. Regional updater transfer counts still cover ordinary objects and metadata only.
 
 ## Publication format
 

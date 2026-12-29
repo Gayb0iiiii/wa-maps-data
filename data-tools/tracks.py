@@ -13,7 +13,22 @@ import re
 import sys
 import polyline
 
-SOURCES = ("OSM", "GA")
+from atlas_identity import SOURCE_IDS, validate_row, validate_source
+
+SOURCES = tuple(SOURCE_IDS)
+REFERENCE_ONLY = ("WA Maps", "Trails WA", "DBCA", "OSM_REL", "WA_MAPS", "WD")
+
+
+def reference(record, *, alias=False):
+    src, uid = record["source"], record["id"]
+    if src in ("OSM", "GA") and type(uid) is int:
+        uid = str(uid)  # Older index entries may contain numeric IDs.
+    if alias and src in REFERENCE_ONLY:
+        if not isinstance(uid, str) or not uid.strip():
+            raise ValueError("missing evidence ID")
+    else:
+        validate_source(src, uid)
+    return src, uid
 
 
 def load(path):
@@ -28,6 +43,23 @@ def label(text):
 
 def delta(a, b):
     return dict(before=len(a), after=len(b), added=len(b - a), removed=len(a - b))
+
+
+def evidence_by_source(before, after):
+    # Matched names can originate in a layer with no displayed geometry. A
+    # legacy index without evidence cannot substantiate additions or removals.
+    a, b = defaultdict(set), defaultdict(set)
+    for rows, target in ((before, a), (after, b)):
+        for row in rows or ():
+            target[row[0]].add(row)
+    if before is None and after is None:
+        return None
+    sources = sorted(a.keys() | b.keys())
+    if before is None or after is None:
+        return {src: dict(before=None if before is None else len(a[src]),
+                          after=None if after is None else len(b[src]),
+                          added=None, removed=None) for src in sources}
+    return {src: delta(a[src], b[src]) for src in sources}
 
 
 def read(root):
@@ -46,19 +78,21 @@ def read(root):
         if "evidence" not in g:
             has_evidence = False
         for e in g.get("evidence", []):
-            evidence.add((e["source"], str(e["id"]), e["tag"], label(e["name"]),
+            evidence.add((*reference(e, alias=True), e["tag"], label(e["name"]),
                           e["confidence"], tuple(e["at"] or ())))
     ids = {s: defaultdict(set) for s in SOURCES}
     props = {s: defaultdict(set) for s in SOURCES}
     quarantine = {s: set() for s in SOURCES}
     empty = set()
     for rec in idx.get("quarantine", []):
-        quarantine[rec["source"]].add(str(rec["id"]))
+        src, uid = reference(rec)
+        quarantine[src].add(uid)
     for cell in sorted(idx["tiles"]):
         if not re.fullmatch(r"[0-9]{1,2}-[0-9]{1,3}", cell):
             raise ValueError("unsafe atlas cell")
-        for key, src, uid, desc, flags, encoded in load(root / (cell + ".json")):
-            if src not in ids or src not in groups[key]["sources"] or not re.fullmatch(r"[0-9]+", uid):
+        for row in load(root / (cell + ".json")):
+            key, src, uid, desc, flags, encoded = validate_row(row)
+            if key not in groups or src not in groups[key]["sources"]:
                 raise ValueError("bad source reference")
             shape = sha256(encoded.encode("ascii")).digest()
             pts = polyline.decode(encoded, 6)
@@ -79,6 +113,8 @@ def compare(old_dir, new_dir):
     for src in SOURCES:
         a, b = old["ids"][src], new["ids"][src]
         qa, qb = old["quarantine"][src], new["quarantine"][src]
+        if src not in ("OSM", "GA") and not (a or b or qa or qb):
+            continue
         keys = a.keys() & b.keys()
         left = {(i, s) for i, seq in a.items() for s in seq}
         right = {(i, s) for i, seq in b.items() for s in seq}
@@ -99,7 +135,7 @@ def compare(old_dir, new_dir):
     return dict(
         schema="wa-atlas-comparison-v1",
         units=dict(recorded_ids="Original IDs with geometry or a quarantine entry by source",
-                   displayed_ids="OSM way or GA object IDs represented by at least one displayed line",
+                   displayed_ids="Native IDs represented by at least one displayed line in the source layer",
                    distinct_shapes="Exact encoded v1 line chunks, direction and split points retained, IDs ignored",
                    nonzero_shapes="Distinct shapes with at least two distinct vertices",
                    distinct_alias_pairs="Case-folded title and alias, whitespace collapsed, including guide and unnamed entries",
@@ -110,6 +146,7 @@ def compare(old_dir, new_dir):
         groups=dict(before=old["groups"], after=new["groups"]),
         distinct_alias_pairs=delta(old["pairs"], new["pairs"]),
         alias_evidence=dict(before=None if ea is None else len(ea), after=None if eb is None else len(eb),
+                            by_source=evidence_by_source(ea, eb),
                             comparison=None if ea is None or eb is None else delta(ea, eb)))
 
 

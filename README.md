@@ -4,6 +4,10 @@ Development build. No signed production channel exists yet. This repository main
 
 A single external task schedules daily checks. There is no cron here. The validation workflow accepts a manual dispatch or a code push to main. It has read access only, publishes no artifacts and deploys nothing. A large change is a failed gate even if route checks pass.
 
+## 4WD collection
+
+Every regional build also refreshes the [WA track library](track-library/README.md) and packages its linework and search names in the existing atlas. [Westward integration](track-library/REGIONAL.md) covers the daily inputs, signed offline ZIP, review gate and validation. There is no second scheduler or manual SQLite import.
+
 ## Running the validator
 
 Use a clean Linux x86-64 environment with Python 3.12, at least 5 GiB free on the build volume and a persistent cache outside the checkout.

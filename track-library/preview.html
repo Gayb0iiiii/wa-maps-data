@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en-AU">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Western Australia · Track comparison</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--sea:#10232e;--chalk:#f2f5f6;--muted:#b3c4ce;--aqua:#59ded2;--amber:#ffca68;--line:#344853}
+body{margin:0;color:var(--chalk);background:#142832;font:16px/1.45 "Avenir Next","Segoe UI",Arial,sans-serif}
+main{height:100dvh;display:grid;grid-template-columns:clamp(305px,27%,425px) auto;grid-template-rows:auto minmax(0,1fr) auto}
+header,footer,.legend,.mode,.tools{display:flex;align-items:center;gap:12px}
+header,footer{grid-column:1/-1;padding:14px 24px;justify-content:space-between;background:#142832}
+header{border-bottom:1px solid var(--line)}
+h1,h2,p{margin:0}
+h1{font-size:clamp(21px,2.1vw,30px);letter-spacing:-.035em;line-height:1.2}
+h2{font-size:19px;line-height:1.2}
+.title p,.hint,.sub,footer,.coord{font-size:14px;color:var(--muted)}
+.title p{margin-top:3px}
+button,select{font:inherit;font-weight:600;cursor:pointer;color:inherit;min-height:52px;border:0;background:none;border-radius:10px}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--amber);outline-offset:-3px}
+button:hover,select:hover{background:#29414c}
+.mode{gap:6px;background:#0b1e27;padding:4px;border-radius:14px;border:1px solid var(--line)}
+.mode button{padding:0 20px}
+.mode [aria-pressed=true]{color:#0c272d;background:var(--aqua)}
+aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
+nav{overflow-y:auto;flex:1;min-height:100px;padding:8px;scrollbar-color:#546b74 transparent}
+nav button{width:100%;display:block;position:relative;text-align:left;padding:13px 16px;font-size:17px;line-height:1.25}
+nav button+button{margin-top:3px}
+.sub{display:block;font-weight:400;margin-top:4px}
+nav [aria-pressed=true]{background:#243e47;box-shadow:inset 4px 0 0 var(--amber)}
+nav [aria-pressed=true] strong{color:var(--amber)}
+#info{padding:19px 24px;background:#1b333f;border-top:1px solid var(--line);overflow-y:auto;max-height:52%}
+#info p{font-size:15px;margin:10px 0}
+#info h2{color:var(--amber)}
+.coord{font-variant-numeric:tabular-nums}
+#map{position:relative;min-height:0;overflow:hidden;background:var(--sea)}
+canvas{display:block;width:100%;height:100%}
+.legend,.tools,.scale,#info,.coord{font-weight:500}
+.legend,.tools,.scale,.north{position:absolute;background:rgba(13,31,41,.95);border:1px solid var(--line);border-radius:10px;font-size:14px}
+.legend{left:18px;top:18px;padding:12px 16px;gap:18px;flex-wrap:wrap}
+.legend span:before{content:'';display:inline-block;vertical-align:middle;width:21px;border-top:3px solid var(--c);margin-right:7px}
+.tools{right:18px;bottom:18px;gap:4px}
+.tools button{width:54px;font-size:25px}
+.tools button:disabled{opacity:.35;cursor:default}
+.scale{left:18px;bottom:18px;padding:7px 13px;text-align:center}
+#ruler{display:block;border:solid var(--chalk);border-width:0 2px 2px;height:7px;margin:1px auto 3px}
+.north{right:18px;top:18px;text-align:center;padding:8px 13px;font-weight:bold}
+.north:before{content:'';display:block;background:#eef5f6;clip-path:polygon(50% 0,100% 100%,50% 78%,0 100%);width:15px;height:19px;margin-bottom:2px}
+footer{border-top:1px solid var(--line);font-size:13px;gap:16px;flex-wrap:wrap}
+a{color:inherit;text-underline-offset:3px}
+select{display:none}
+dialog{max-width:min(650px,94vw);border:1px solid var(--line);border-radius:16px;padding:0 24px 20px;color:var(--chalk);background:#142832}
+dialog form{display:flex;align-items:center;justify-content:space-between;background:#142832;position:sticky;top:0;padding:8px 0}
+dialog::backdrop{background:#0009}
+dialog p{margin:12px 0;font-size:15px;color:#cfdae0;overflow-wrap:anywhere}
+dialog button,#credits{font-size:15px;padding:0 14px;background:#243e47;color:var(--chalk)}
+footer{padding-block:8px}
+#credits{min-height:44px}
+@media(max-width:760px){
+ main{height:auto;min-height:100dvh;grid-template-columns:1fr;grid-template-rows:auto auto minmax(370px,54dvh) auto auto}
+ header{flex-wrap:wrap;padding:16px;gap:14px}.mode{width:100%}.mode button{flex:1;padding:0 6px;min-height:44px;font-size:15px}
+ aside{display:contents}nav{display:none}select{display:block;margin:0 12px 8px;padding:0 8px;background:#243e47;max-width:calc(100vw - 24px)}
+ #map{grid-row:3}#info{grid-row:4;padding:18px;max-height:none}.north{display:none}
+ .legend{left:10px;top:10px;right:10px;gap:12px;padding:11px 9px;font-size:12px}
+ .legend span:before{width:14px;margin-right:4px}
+ footer{padding:16px;gap:8px}.tools{bottom:10px;right:10px}.scale{bottom:10px;left:10px}
+}
+</style>
+<main>
+<header><div class="title"><h1>Western Australia tracks</h1><p>Eight local comparisons from the December 2026 data</p></div>
+<div class="mode" aria-label="Displayed data"><button id="old">Original atlas</button><button id="new">Combined</button></div></header>
+<aside>
+<nav aria-label="Comparison sites"></nav>
+<select aria-label="Comparison site"></select>
+<section id="info" aria-live="polite"><h2></h2><p></p><div class="coord"></div></section>
+</aside>
+<div id="map">
+<canvas role="img" aria-label="North-up comparison of track geometry"></canvas>
+<div class="legend"><span style="--c:#94a8b5">Original atlas</span><span id="extra" style="--c:var(--aqua)">Added lines</span><span id="focus" style="--c:var(--amber)">Selected section</span></div>
+<div class="north">N</div>
+<div class="scale"><span id="distance"></span><i id="ruler"></i></div>
+<div class="tools"><button id="out" aria-label="Zoom out">−</button><button id="home" aria-label="Reset zoom">◎</button><button id="in" aria-label="Zoom in">+</button></div>
+</div>
+<footer><span>Check access, permits and closures before travel.<br>© OpenStreetMap contributors, Geoscape and other sources.</span>
+<button id="credits">Sources &amp; licences</button></footer>
+</main>
+<dialog aria-labelledby="about"><form method="dialog"><h2 id="about">Sources &amp; licences</h2><button>Close</button></form>
+<p>This comparison shows selected lines within eight small areas. The original view recreates the WA atlas filter using the same WA extract and historical track layer. The combined view adds primary sections, including unsealed roads. The grid uses the scale bar interval. Lengths are approximate.</p>
+<p>Selected, reprojected, rounded and indexed for offline use. The combined database is available under the <a href="https://opendatacommons.org/licenses/odbl/1-0/">Open Database Licence 1.0</a>. Keep the accompanying SQLite file and notices with this preview.</p>
+<div id="notices"></div>
+<p>Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).</p>
+</dialog>
+<script>
+const data=/*DATA*/[], $=q=>document.querySelector(q), c=$('canvas'), g=c.getContext('2d');
+$('#credits').onclick=()=>$('dialog').showModal();
+for(const [title,url,licence,attribution] of /*CREDITS*/[]){
+ const p=document.createElement('p'),link=document.createElement('a'),lic=document.createElement('a');
+ link.href=url;link.textContent=title;lic.href=licence;lic.textContent="Licence";
+ p.append(link,". "+attribution+" ",lic);$('#notices').append(p)
+}
+let site=0,combined=true,zoom=1;
+for(const [i,d] of data.entries()){
+ const b=document.createElement('button'),t=document.createElement('strong'),s=document.createElement('span');
+ t.textContent=d.name;s.textContent=d.area;s.className='sub';b.append(t,s);b.onclick=()=>pick(i);$('nav').append(b);
+ $('select').add(new Option(d.name,i));
+}
+function pick(i){site=i;zoom=1;$('select').value=i;
+ document.querySelectorAll('nav button').forEach((b,j)=>b.setAttribute('aria-pressed',j===i));
+ draw()}
+$('select').onchange=e=>pick(+e.target.value);
+$('#new').onclick=()=>{combined=true;draw()};$('#old').onclick=()=>{combined=false;draw()};
+$('#out').onclick=()=>{zoom/=1.5;draw()};$('#in').onclick=()=>{zoom*=1.5;draw()};$('#home').onclick=()=>{zoom=1;draw()};
+function draw(){
+ const d=data[site],w=c.clientWidth,h=c.clientHeight,r=Math.min(window.devicePixelRatio||1,2);
+ c.width=w*r;c.height=h*r;g.scale(r,r);
+ const u=Math.min(w,h)*.59/d.span*zoom,x=v=>w/2+u*v,y=v=>h/2+u*v;
+ $('#new').setAttribute('aria-pressed',combined);$('#old').setAttribute('aria-pressed',!combined);
+ $('#extra').hidden=!combined;$('#focus').hidden=!combined;
+ $('#out').disabled=zoom<=.68;$('#in').disabled=zoom>=3.37;
+ $('#info h2').textContent=combined?d.type:'Original coverage';
+ $('#info p').textContent=combined?d.detail:(d.type==='New section'?'The original atlas has no record of this National Roads section. Switch to Combined to see its location.':'The original atlas shows the line without a name. Switch to Combined to see the supporting evidence.');
+ $('.coord').textContent=(d.length/1000).toFixed(2)+' km  ·  '+Math.abs(d.lat).toFixed(4)+'° S  '+d.lon.toFixed(4)+'° E';
+ const unit=[100,200,500,1000,2000,5000,10000].find(v=>u*v>=42)||10000;
+ $('#ruler').style.width=(u*unit)+'px';$('#distance').textContent=unit>=1000?unit/1000+' km':unit+' m';
+ g.strokeStyle='#1e3541';g.lineWidth=1;g.beginPath();
+ for(let i=0;i<=w/(unit*u);i++){g.moveTo(x(i*unit),0);g.lineTo(x(i*unit),h);g.moveTo(x(-i*unit),0);g.lineTo(x(-i*unit),h)}
+ for(let i=0;i<=h/(unit*u);i++){g.moveTo(0,y(i*unit));g.lineTo(w,y(i*unit));g.moveTo(0,y(-i*unit));g.lineTo(w,y(-i*unit))}
+ g.stroke();g.lineJoin='round';g.lineCap='round';
+ let labels=[];
+ for(let layer of [0,1,2])for(let [sel,base,name,pts] of d.lines){
+   if(!combined&&!base)continue;
+   let z=combined&&sel?2:base?0:1;if(z!==layer)continue;
+   g.beginPath();for(let [a,b] of pts)g.lineTo(x(a),y(b));
+   if(z===2){g.strokeStyle='#11242c';g.lineWidth=10;g.stroke()}
+   g.strokeStyle=['#849aa8','#52d4cb','#ffcb69'][z];g.lineWidth=[1.6,1.8,5][z];g.stroke();
+   if(z===2){for(const [a,b] of [pts[0],pts.at(-1)]){g.beginPath();g.arc(x(a),y(b),5,0,Math.PI*2);g.fillStyle='#0e202b';g.fill();g.lineWidth=3;g.stroke()}}
+   if(name&&!sel){let [a,b]=pts[Math.floor(pts.length/2)];labels.push([name,x(a),y(b),pts.length])}
+ }
+ g.textAlign='center';g.lineJoin='round';
+ let used=[],seen=new Set();
+ function label(name,a,b,main){
+  g.font=main?'bold 17px Arial':'13px Arial';let hw=g.measureText(name).width/2;
+  if(seen.has(name)||a<hw+8||a>w-hw-8||b<79||b>h-69||used.some(([l,t,r])=>Math.abs(b-t)<34&&a+hw+18>l&&a-hw-18<r))return;
+  used.push([a-hw,b,a+hw]);seen.add(name);
+  g.strokeStyle='#10232e';g.lineWidth=5;g.strokeText(name,a,b);
+  g.fillStyle=main?'#ffcf77':'#d4e2e9';g.fillText(name,a,b)
+ }
+ if(combined)label(d.name,w/2,h/2-16,true);
+ for(const [name,a,b] of labels.sort((a,b)=>b[3]-a[3])){if(used.length<13&&name!==d.name)label(name,a,b,false)}
+}
+pick(0);new ResizeObserver(draw).observe($('#map'));
+</script>
+</html>

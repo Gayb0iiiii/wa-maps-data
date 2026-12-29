@@ -39,3 +39,14 @@ test('even valid signatures cannot change origin, date validity, size or compati
     {manifest_size:8388609},{valhalla:'4.0.0'},{schema:'other'}])
     await assert.rejects(fixture.verifyChannel(channel(diff),floor))
 })
+test('authenticated track archive descriptor is optional, bounded and read-only',async()=>{
+  const archive={sha256:'d'.repeat(64),size:29680691}
+  const signed=(a,stale=false)=>channel({sources:{tracks:{archive:a,stale}}})
+  assert.equal((await fixture.verifyChannel(channel(),floor)).atlas,undefined)
+  const state=await fixture.verifyChannel(signed(archive,true),floor)
+  assert.deepEqual(state.atlas,{...archive,stale:true})
+  assert.ok(Object.isFrozen(state.atlas))
+  for(const a of [null,{}, {...archive,sha256:'bad'}, {...archive,size:0}, {...archive,size:48000001}])
+    await assert.rejects(fixture.verifyChannel(signed(a),floor))
+  await assert.rejects(fixture.verifyChannel(signed(archive,'false'),floor))
+})
