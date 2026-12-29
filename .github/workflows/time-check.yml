@@ -1,0 +1,85 @@
+name: WA unsigned checkpoint validation
+on:
+  push:
+    branches: [validation/wa-timezone-checkpoint]
+    paths-ignore: ['**.md', 'history/**']
+permissions:
+  contents: read
+concurrency:
+  group: wa-zone-review
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.repository == 'Gayb0iiiii/wa-maps-data' && github.event_name == 'push' && github.ref == 'refs/heads/validation/wa-timezone-checkpoint' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      PYTHONHASHSEED: '0'
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Fetch exact public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin https://github.com/Gayb0iiiii/wa-maps-data.git
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install locked Python 3.12 wheels
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: --retries 2 -r requirements-linux-x86_64.lock
+      - name: Offline verification
+        run: |
+          python3 -m unittest discover -s data-tools -v
+          python3 -m unittest discover -s client -v
+      - name: Verify commit-pinned starter archive and every inventoried atlas file
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 data-tools/starter_archive.py --cache "$RUNNER_TEMP/wa-cache"
+      - name: Build and test the Valhalla 3.9.3 tile writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update --error-on=any
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkgconf gcc-13 g++-13 \
+            libboost-dev libcurl4-openssl-dev libexpat1-dev libgeos-dev libgeos++-dev libgeotiff-dev \
+            libluajit-5.1-dev luajit liblz4-dev libprotobuf-dev protobuf-compiler libspatialite-dev \
+            libsqlite3-dev libsqlite3-mod-spatialite libssl-dev libtiff-dev spatialite-bin zlib1g-dev \
+            python3-polib python3-requests
+          bash native/build-tiles.sh "$RUNNER_TEMP/wa-native"
+          cat "$RUNNER_TEMP/wa-native/builder.env" >> "$GITHUB_ENV"
+      - name: Build, unpack and independently verify unsigned WA checkpoint
+        env:
+          WA_REPO_METADATA_TOKEN: ${{ github.token }}
+        run: |
+          PYTHONPATH=data-tools:client python3 -B - <<'PY'
+          import os, tempfile
+          from pathlib import Path
+          import hosted as h, pipeline, initial_graph
+          from protocol import require, parse, sha
+          root = Path(os.environ['RUNNER_TEMP'])
+          pin = bytes.fromhex(Path('publisher.pub.hex').read_text().strip())
+          require(sha(pin)=='0356a006dfa6026f777fa23c87bb0b6f605b66c80cf8d33d604cd5447d0d5e22','pin')
+          commit = os.environ['GITHUB_SHA']
+          token = os.environ['WA_REPO_METADATA_TOKEN']
+          with tempfile.TemporaryDirectory(dir=root) as sandbox:
+              folder = Path(sandbox)
+              src = folder/'unsigned.zip'
+              digest = h.build(folder/'cache',src,commit,1,pin)
+              require(sha(src.read_bytes())==digest,'archive')
+              os.environ['WA_REPO_METADATA_TOKEN'] = token
+              old, prev = pipeline.previous(pin)
+              h.unpack(src,folder,h.META)
+              body = parse((folder/'target.json').read_bytes())
+              report = parse((folder/'audit.json').read_bytes())
+              shards = h.validate(folder,body,commit,1)
+              h.recheck(folder,body,old,prev,root/'wa-cache/starter')
+              h.verify_budget(body,report)
+              require(report['routing_migration'] and report['inventory_sha256']==initial_graph.TARGET,'inventory')
+              print('VERIFIED',digest,src.stat().st_size,shards,report['repeat']['exact'],report['by_layer'],report['transfer'])
+          PY
